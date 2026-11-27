@@ -18,6 +18,7 @@
     tickets: ['查询与分析', '日志查询'], reports: ['查询与分析', '统计报表'], schedule: ['查询与分析', '排课查询'],
     assets: ['资产与知识', '教室/设备档案'], kb: ['资产与知识', '知识库'],
     data: ['数据与配置', '导入 / 导出'], settings: ['数据与配置', '基础配置'], help: ['帮助', '使用说明'],
+    'ops-import': ['一次性工具', '运维工作台导入'],
     'user-manage': ['系统管理', '用户与权限'], audit: ['系统管理', '审计日志']
   };
   // 各路由对应的权限点（user-manage 仅管理员可见）
@@ -51,8 +52,8 @@
 
   function canView(route) {
     if (!licenseAllows(route)) return false;
-    // 系统管理下的页面仅管理员可见
-    if (route === 'audit' || route === 'user-manage') return Store.isAdmin();
+    // 系统管理与一次性导入工具仅管理员可见；导入工具不加入 NAV
+    if (route === 'audit' || route === 'user-manage' || route === 'ops-import') return Store.isAdmin();
     var perm = ROUTE_PERM[route];
     if (!perm) return false;
     return Store.hasPermission(perm);
@@ -373,7 +374,7 @@
 
   window.addEventListener('DOMContentLoaded', function () {
     var verEl = document.getElementById('app-ver');
-    if (verEl) verEl.textContent = window.APP_VERSION ? ('v' + window.APP_VERSION) : '';
+    if (verEl) verEl.textContent = window.APP_VERSION ? ('v' + window.APP_VERSION + (window.APP_BUILD_STAMP ? ' · ' + window.APP_BUILD_STAMP : '')) : '';
     Store.licenseStatus().then(function (lst) {
       // 授权已过期：先锁屏，不再加载业务数据（避免一串 403 报错）
       if (lst && lst.state === 'expired') {
@@ -426,15 +427,15 @@
       } else if (st.state === 'invalid') {
         text = '授权异常';
         color = '#cf1322'; bg = '#fff1f0';
-      } else if (st.days_left <= 30) {
+      } else if (st.days_left <= 7) {
         text = '授权即将到期';
       }
       if (!text) { el.style.display = 'none'; return; }
       el.textContent = text;
-      el.title = (st.org || '') + ' · 到期 ' + (st.expires || '');
+      el.title = '到期 ' + (st.expires || '') + '，点击查看授权详情';
       el.style.cssText = 'display:inline-block;font-size:11px;color:' + color + ';background:' + bg +
         ';border-radius:3px;padding:2px 7px;margin-right:6px;cursor:pointer';
-      el.onclick = function () { App.go('settings'); };
+      el.onclick = function () { window.open('/license', '_blank'); };
     }).catch(function () {});
   }
 

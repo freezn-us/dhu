@@ -125,6 +125,60 @@ def show_error(text):
         pass
 
 
+def stop_service():
+    """停止服务进程（托盘菜单「停止服务」）。"""
+    try:
+        subprocess.call(['schtasks', '/end', '/tn', TASK_NAME],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        creationflags=NO_WINDOW)
+    except Exception:
+        pass
+    try:
+        subprocess.call(['taskkill', '/f', '/im', SERVER_EXE],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        creationflags=NO_WINDOW)
+    except Exception:
+        pass
+
+
+def tray_image():
+    """生成托盘图标（蓝底 + 白色显示器），无需外部图片文件。"""
+    from PIL import Image, ImageDraw
+    size = 64
+    img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, size - 1, size - 1], fill=(22, 119, 255, 255))
+    d.rectangle([10, 12, size - 11, 40], fill=(255, 255, 255, 255))
+    d.rectangle([14, 16, size - 15, 36], fill=(22, 119, 255, 255))
+    d.rectangle([27, 44, 37, 50], fill=(255, 255, 255, 255))
+    d.rectangle([19, 50, 45, 54], fill=(255, 255, 255, 255))
+    return img
+
+
+def run_tray(port):
+    """常驻右下角状态栏托盘（开机自启使用）。返回退出码。"""
+    try:
+        import pystray
+    except Exception:
+        return 1
+    url = 'http://127.0.0.1:%d/' % port
+    try:
+        icon = pystray.Icon(
+            'DHU-Ops', tray_image(), APP_TITLE,
+            pystray.Menu(
+                pystray.MenuItem('打开系统', lambda: open_page(url), default=True),
+                pystray.MenuItem('重新启动服务', lambda: (stop_service(), start_service(port))),
+                pystray.MenuItem('停止服务', lambda: stop_service()),
+                pystray.MenuItem('退出托盘', lambda: icon.stop()),
+            ))
+    except Exception:
+        return 1
+    # 托盘常驻前先确保服务可用
+    start_service(port)
+    icon.run()
+    return 0
+
+
 def main():
     port, source = read_port()
     url = 'http://127.0.0.1:%d/' % port
@@ -137,6 +191,9 @@ def main():
         exes = browser_candidates()
         print('打开方式  : %s' % ('应用窗口 ' + exes[0] if exes else '默认浏览器'))
         return 0
+
+    if '--tray' in sys.argv:
+        return run_tray(port)
 
     if start_service(port):
         open_page(url)

@@ -4,7 +4,7 @@
   var S = window.Store, U = window.UI;
   var tab = 'rooms';                        // rooms | devices
   var rf = { kw: '', building: '', zone: '', level: '' };
-  var rp = { page: 1, size: 25 };           // 教室档案分页
+  var rp = { page: 1, size: 30 };           // 教室档案分页（每页 30 间）
   var dp = { page: 1, size: 25 };           // 设备台账分页
   var df = { kw: '', category: '', status: '', building: '' };
 
@@ -16,6 +16,7 @@
   var DEV_STATUS_COLOR = {
     '在用': '#52c41a', '备用': '#1677ff', '维修中': '#fa8c16', '报废': '#8f959e'
   };
+  var BUILDING_OPTS = ['一教', '二教', '三教', '四教', '化工楼', '中南楼', '机房', '其他'];
 
   function buildings() {
     var map = {};
@@ -68,11 +69,22 @@
         }).join('') + '</select>' +
       '<button class="btn btn-primary btn-sm" onclick="Views.assets.searchRooms()">' + U.icon('search', 14) + '查询</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="Views.assets.resetRooms()">重置</button>' +
+      '<span style="margin-left:auto;display:inline-flex;gap:8px;align-items:center">' +
+      '<button class="btn btn-ghost btn-sm" onclick="Views.assets.exportRooms()">' + U.icon('download', 14) + '导出 Excel</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="Views.assets.roomTemplate()">' + U.icon('file', 14) + '下载模板</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="Views.assets.pickRoomFile()">' + U.icon('upload', 14) + '导入 Excel</button>' +
+      '<input type="file" id="room-import-file" accept=".xlsx" style="display:none" onchange="Views.assets.roomFile(event)">' +
+      '<button class="btn btn-primary btn-sm" onclick="Views.assets.roomForm()">' + U.icon('plus', 14) + '新增教室</button>' +
+      (S.isAdmin()
+        ? '<button class="btn btn-ghost btn-sm" style="color:#d4380d" onclick="Views.assets.delRoomsPage()">' + U.icon('trash', 14) + '删除本页</button>' +
+          '<button class="btn btn-ghost btn-sm" style="color:#d4380d" onclick="Views.assets.delRoomsAll()">' + U.icon('trash', 14) + '删除全部</button>'
+        : '') +
+      '</span>' +
       '</div>';
   }
 
-  function roomTable() {
-    var list = S.roomProfiles().filter(function (p) {
+  function filteredRooms() {
+    return S.roomProfiles().filter(function (p) {
       var r = p.room;
       if (rf.building && r.building !== rf.building) return false;
       if (rf.zone && (r.zone || '') !== rf.zone) return false;
@@ -82,18 +94,25 @@
         if ((String(r.no) + ' ' + (r.building || '')).toLowerCase().indexOf(kw) < 0) return false;
       }
       return true;
+    }).sort(function (a, b) {
+      return String(a.room.no).localeCompare(String(b.room.no), 'zh-Hans-CN', { numeric: true });
     });
+  }
+
+  function roomTable() {
+    var list = filteredRooms();
     var pages = Math.max(1, Math.ceil(list.length / rp.size));
     if (rp.page > pages) rp.page = pages;
     var start = (rp.page - 1) * rp.size;
     var pageList = list.slice(start, start + rp.size);
-    return '<div class="table-meta"><span>共 <b>' + list.length + '</b> 间教室' + (list.length ? '，本页第 ' + (start + 1) + '–' + (start + pageList.length) + ' 条' : '') + '</span><span>按健康分从低到高排列，优先处理告警教室</span></div>' +
+    var activeN = list.filter(function (p) { return p.room.active !== false; }).length;
+    return '<div class="table-meta"><span>共 <b>' + list.length + '</b> 间教室（启用 ' + activeN + ' 间）' + (list.length ? '，本页第 ' + (start + 1) + '–' + (start + pageList.length) + ' 条' : '') + '</span><span>按教室编号排序</span></div>' +
       '<div class="desk-table"><table class="data-table"><thead><tr>' +
-      '<th style="width:80px">楼栋</th><th style="width:80px">教室区域</th><th style="width:90px">教室</th><th style="width:110px">类型</th><th style="width:64px">座位</th>' +
+      '<th style="width:80px">楼栋</th><th style="width:80px">教室区域</th><th style="width:90px">教室</th><th style="width:110px">类型</th><th style="width:64px">座位</th><th style="width:70px">状态</th>' +
       '<th style="width:70px">设备</th><th style="width:96px">近90天工单</th><th style="width:150px">健康分</th>' +
-      '<th style="width:100px">最近记录</th><th style="width:64px">操作</th></tr></thead><tbody>' +
+      '<th style="width:100px">最近记录</th><th style="width:200px">操作</th></tr></thead><tbody>' +
       (pageList.length ? pageList.map(roomRow).join('') :
-        '<tr><td colspan="10"><div class="empty">没有符合条件的教室</div></td></tr>') +
+        '<tr><td colspan="11"><div class="empty">没有符合条件的教室</div></td></tr>') +
       '</tbody></table></div>' +
       (pages > 1 ? '<div class="pager"><button class="btn btn-ghost btn-sm" ' + (rp.page <= 1 ? 'disabled' : '') + ' onclick="Views.assets.page(' + (rp.page - 1) + ')">上一页</button>' +
         '<span>第 ' + rp.page + ' / ' + pages + ' 页</span>' +
@@ -108,6 +127,9 @@
       '<td><b>' + S.esc(r.no) + '</b></td>' +
       '<td>' + S.esc(r.roomType || '多媒体教室') + '</td>' +
       '<td>' + (r.capacity || '—') + '</td>' +
+      '<td>' + (r.active === false
+        ? '<span class="tag" style="background:#f4f5f7;color:#8f959e">停用</span>'
+        : '<span class="tag" style="background:#f6ffed;color:#52c41a">启用</span>') + '</td>' +
       '<td>' + (p.devices || 0) + ' 台</td>' +
       '<td>' + p.recent.length + '</td>' +
       '<td><div style="display:flex;align-items:center;gap:8px">' +
@@ -116,8 +138,176 @@
         '<b style="color:' + lv.color + ';font-size:12px;width:34px">' + p.score + '</b>' +
         '<span class="tag" style="background:' + lv.bg + ';color:' + lv.color + '">' + lv.label + '</span></div></td>' +
       '<td>' + (p.lastAt ? S.fmtDT(p.lastAt) : '—') + '</td>' +
-      '<td><button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();Views.assets.openRoom(\'' + S.esc(r.no) + '\')">档案</button></td>' +
+      '<td style="white-space:nowrap">' +
+        '<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();Views.assets.openRoom(\'' + S.esc(r.no) + '\')">档案</button>' +
+        '<button class="btn btn-ghost btn-sm" title="编辑教室" onclick="event.stopPropagation();Views.assets.roomForm(\'' + S.esc(r.no) + '\')">' + U.icon('edit', 13) + '</button>' +
+        '<button class="btn btn-ghost btn-sm" title="' + (r.active === false ? '启用' : '停用') + '" onclick="event.stopPropagation();Views.assets.toggleRoom(\'' + S.esc(r.no) + '\')">' + U.icon(r.active === false ? 'check' : 'close', 13) + '</button>' +
+        '<button class="btn btn-ghost btn-sm" title="删除教室" onclick="event.stopPropagation();Views.assets.removeRoom(\'' + S.esc(r.no) + '\')">' + U.icon('trash', 13) + '</button>' +
+      '</td>' +
       '</tr>';
+  }
+
+  // ---------- 教室清单：单条维护 + Excel 上传下载 ----------
+  function roomForm(no) {
+    var r = no ? S.getState().settings.rooms.filter(function (x) { return x.no === no; })[0] : null;
+    if (no && !r) return;
+    var bOpts = BUILDING_OPTS.map(function (b) {
+      return '<option value="' + b + '"' + (r && r.building === b ? ' selected' : '') + '>' + b + '</option>';
+    }).join('');
+    var zOpts = S.ROOM_ZONES.map(function (z) {
+      return '<option value="' + z + '"' + (r && r.zone === z ? ' selected' : '') + '>' + z + '</option>';
+    }).join('');
+    var tOpts = S.ROOM_TYPES.map(function (t) {
+      return '<option value="' + t + '"' + ((r ? r.roomType : '多媒体教室') === t ? ' selected' : '') + '>' + t + '</option>';
+    }).join('');
+    U.modal((r ? '编辑教室 ' + r.no : '新增教室'),
+      '<div class="row-2"><div class="field"><label>教学楼<span class="req">*</span></label><select class="input" id="r-building">' + bOpts + '</select></div>' +
+      '<div class="field"><label>教室区域<span class="req">*</span></label><select class="input" id="r-zone">' + zOpts + '</select></div></div>' +
+      '<div class="row-2"><div class="field"><label>教室编号<span class="req">*</span></label><input class="input" id="r-no" value="' + (r ? U.esc(r.no) : '') + '" placeholder="如 2311"></div>' +
+      '<div class="field"><label>教室类型<span class="req">*</span></label><select class="input" id="r-type">' + tOpts + '</select></div></div>' +
+      '<div class="field"><label>容量（座位数）</label><input class="input" id="r-cap" type="number" min="0" value="' + (r && r.capacity ? r.capacity : '') + '" placeholder="如 60"></div>' +
+      '<div class="hint">历史日志保留原值；停用教室不在状态墙显示。</div>',
+      '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
+      '<button class="btn btn-primary" onclick="Views.assets.saveRoom(' + (r ? '\'' + U.esc(no) + '\'' : 'null') + ')">保存</button>');
+  }
+
+  function saveRoom(no) {
+    try {
+      var patch = {
+        no: document.getElementById('r-no').value.trim(),
+        building: document.getElementById('r-building').value,
+        zone: document.getElementById('r-zone').value,
+        roomType: document.getElementById('r-type').value
+      };
+      var cap = document.getElementById('r-cap').value;
+      patch.capacity = cap === '' ? null : parseInt(cap, 10);
+      if (no) S.updateRoom(no, patch);
+      else S.addRoom(patch);
+      U.closeModal(); U.toast('已保存教室 ' + patch.no, 'ok'); window.App.render();
+    } catch (e) { U.toast(e.message, 'err'); }
+  }
+
+  function toggleRoom(no) {
+    var r = S.getState().settings.rooms.filter(function (x) { return x.no === no; })[0];
+    if (!r) return;
+    S.updateRoom(no, { active: r.active === false });
+    window.App.render();
+  }
+
+  function removeRoom(no) {
+    U.confirm('删除教室', '确定删除教室 <b>' + U.esc(no) + '</b>？历史日志不受影响。', function () {
+      S.removeRoom(no); U.toast('已删除', 'ok'); window.App.render();
+    }, '删除', true);
+  }
+
+  function pageRooms() {
+    var list = filteredRooms();
+    var pages = Math.max(1, Math.ceil(list.length / rp.size));
+    var p = Math.min(rp.page, pages);
+    var start = (p - 1) * rp.size;
+    return list.slice(start, start + rp.size);
+  }
+
+  function pageDevices() {
+    var list = filteredDevices();
+    var pages = Math.max(1, Math.ceil(list.length / dp.size));
+    var p = Math.min(dp.page, pages);
+    var start = (p - 1) * dp.size;
+    return list.slice(start, start + dp.size);
+  }
+
+  function delRoomsPage() {
+    if (!S.isAdmin()) { U.toast('仅管理员可删除教室', 'err'); return; }
+    var list = pageRooms();
+    if (!list.length) { U.toast('当前页没有教室', 'err'); return; }
+    var nos = list.map(function (p) { return p.room.no; });
+    U.confirm('删除当前页教室',
+      '将删除当前页 <b>' + nos.length + '</b> 间教室：' + U.esc(nos.slice(0, 10).join('、')) + (nos.length > 10 ? ' 等' : '') +
+      '。<br><br>仅删除教室档案，历史日志与设备台账不受影响，且无法撤销。确定删除？',
+      function () {
+        var n = S.removeRooms(nos);
+        U.toast('已删除 ' + n + ' 间教室', 'ok');
+        window.App.render();
+      }, '删除', true);
+  }
+
+  function delRoomsAll() {
+    if (!S.isAdmin()) { U.toast('仅管理员可删除教室', 'err'); return; }
+    var total = S.getState().settings.rooms.length;
+    if (!total) { U.toast('教室档案已为空', 'err'); return; }
+    U.confirm('清空教室档案',
+      '将删除<b>全部 ' + total + '</b> 间教室（含停用）。历史日志与设备台账会保留，但会失去与教室的对应关系，且无法撤销。确定清空？',
+      function () {
+        var n = S.removeRooms(null);
+        U.toast('已清空 ' + n + ' 间教室', 'ok');
+        window.App.render();
+      }, '清空全部', true);
+  }
+
+  function delDevicesPage() {
+    if (!S.isAdmin()) { U.toast('仅管理员可删除设备', 'err'); return; }
+    var list = pageDevices();
+    if (!list.length) { U.toast('当前页没有设备', 'err'); return; }
+    var ids = list.map(function (d) { return d.id; });
+    var preview = list.slice(0, 8).map(function (d) { return d.room + ' ' + d.name; }).join('、');
+    U.confirm('删除当前页设备',
+      '将删除当前页 <b>' + ids.length + '</b> 台设备：' + U.esc(preview) + (list.length > 8 ? ' 等' : '') +
+      '。<br><br>删除后无法撤销。确定删除？',
+      function () {
+        var n = S.removeDevices(ids);
+        U.toast('已删除 ' + n + ' 台设备', 'ok');
+        window.App.render();
+      }, '删除', true);
+  }
+
+  function delDevicesAll() {
+    if (!S.isAdmin()) { U.toast('仅管理员可删除设备', 'err'); return; }
+    var total = S.devices().length;
+    if (!total) { U.toast('设备台账已为空', 'err'); return; }
+    U.confirm('清空设备台账',
+      '将删除<b>全部 ' + total + '</b> 台设备，无法撤销。确定清空？',
+      function () {
+        var n = S.removeDevices(null);
+        U.toast('已清空 ' + n + ' 台设备', 'ok');
+        window.App.render();
+      }, '清空全部', true);
+  }
+
+  function exportRooms() {
+    var wb = S.buildRoomsWorkbook();
+    if (U.downloadWorkbook('教室清单_' + S.fmtDate(S.nowLocal()) + '.xlsx', wb)) {
+      U.toast('教室清单已导出（含字体、底色与表头样式）', 'ok');
+    }
+  }
+
+  function roomTemplate() {
+    var wb = S.buildRoomsWorkbook(true);
+    if (U.downloadWorkbook('教室清单导入模板.xlsx', wb)) {
+      U.toast('模板已下载：按表头填写后即可批量导入，相同编号会覆盖原教室', 'ok');
+    }
+  }
+
+  function pickRoomFile() {
+    var el = document.getElementById('room-import-file');
+    if (el) el.click();
+  }
+
+  function roomFile(e) {
+    var file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    readXlsx(file, function (wb) {
+      var p = S.previewRoomImport(wb);
+      if (!p.items.length) { U.toast('未识别到教室数据，请使用「下载模板」中的表头（需包含 教室编号）', 'err'); return; }
+      var msg = '共解析 <b>' + p.total + '</b> 行：新增 <b>' + p.added + '</b> 间，覆盖 <b>' + p.updated + '</b> 间' +
+        (p.skipped ? '，跳过 ' + p.skipped + ' 行（缺少教室编号）' : '') +
+        '。<br>教室编号相同的记录将以本次上传内容为准。';
+      U.confirm('导入教室清单', msg, function () {
+        var r = S.commitRoomImport(p.items);
+        U.toast('已导入教室清单：新增 ' + r.added + ' 间，覆盖 ' + r.updated + ' 间', 'ok');
+        window.App.render();
+      }, '确认导入');
+    });
   }
 
   function deviceToolbar() {
@@ -139,7 +329,9 @@
         '<button class="btn btn-ghost btn-sm" onclick="Views.assets.deviceTemplate()">' + U.icon('download', 14) + '下载模板</button>' +
         '<button class="btn btn-ghost btn-sm" onclick="Views.assets.pickDeviceFile()">' + U.icon('upload', 14) + '批量导入</button>' +
         '<input type="file" id="device-import-file" accept=".xlsx" style="display:none" onchange="Views.assets.deviceFile(event)">' +
-        '<button class="btn btn-primary btn-sm" onclick="Views.assets.editDevice(\'\')">' + U.icon('plus', 14) + '新增设备</button></span>' : '') +
+        '<button class="btn btn-primary btn-sm" onclick="Views.assets.editDevice(\'\')">' + U.icon('plus', 14) + '新增设备</button>' +
+        '<button class="btn btn-ghost btn-sm" style="color:#d4380d" onclick="Views.assets.delDevicesPage()">' + U.icon('trash', 14) + '删除本页</button>' +
+        '<button class="btn btn-ghost btn-sm" style="color:#d4380d" onclick="Views.assets.delDevicesAll()">' + U.icon('trash', 14) + '删除全部</button></span>' : '') +
       '</div>';
   }
 
@@ -241,7 +433,7 @@
   function pageDevice(p) { dp.page = p; window.App.render(); }
 
   function initDevices() {
-    U.confirm('初始化设备台账', '将按「基础配置 → 教室清单」中的启用教室，为每间教室生成中控主机、投影仪、讲台电脑、无线话筒、功放共 5 台标准设备；已存在的同名设备会自动跳过。',
+    U.confirm('初始化设备台账', '将按「教室档案」中的启用教室，为每间教室生成中控主机、投影仪、讲台电脑、无线话筒、功放共 5 台标准设备；已存在的同名设备会自动跳过。',
       function () {
         var r = S.initDevices();
         U.toast('已新增 ' + r.added + ' 台设备' + (r.skipped ? '，跳过 ' + r.skipped + ' 台已存在设备' : ''), 'ok');
@@ -452,6 +644,10 @@
     searchDevices: searchDevices, resetDevices: resetDevices,
     initDevices: initDevices, editDevice: editDevice, saveDevice: saveDevice, delDevice: delDevice,
     openRoom: openRoom, exportDevices: exportDevices, page: page, pageDevice: pageDevice,
-    deviceTemplate: deviceTemplate, pickDeviceFile: pickDeviceFile, deviceFile: deviceFile
+    deviceTemplate: deviceTemplate, pickDeviceFile: pickDeviceFile, deviceFile: deviceFile,
+    roomForm: roomForm, saveRoom: saveRoom, toggleRoom: toggleRoom, removeRoom: removeRoom,
+    delRoomsPage: delRoomsPage, delRoomsAll: delRoomsAll,
+    delDevicesPage: delDevicesPage, delDevicesAll: delDevicesAll,
+    exportRooms: exportRooms, roomTemplate: roomTemplate, pickRoomFile: pickRoomFile, roomFile: roomFile
   };
 })();

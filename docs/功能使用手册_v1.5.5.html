@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>东华大学多媒体教室运维系统 · 功能使用手册 v1.5.5</title>
+<link rel="stylesheet" href="_assets/doc.css">
+</head>
+<body>
+
+<div class="cover page">
+  <div class="cover-top"><span class="cover-logo">DHU</span><span>东华大学信息中心 · 用户指南</span></div>
+  <div class="cover-kicker">User Guide</div>
+  <h1>多媒体教室<br>运维系统</h1>
+  <div class="cover-sub">功能使用手册</div>
+  <div class="cover-line"></div>
+  <p class="cover-desc">从登录到交接班，从一张报修电话到一份月度报表：把每天要做的事讲清楚，也把这套系统为什么好用讲清楚。</p>
+  <div class="cover-tags">
+    <span class="cover-tag">快速上手</span><span class="cover-tag">日常业务</span><span class="cover-tag">排课查询</span>
+    <span class="cover-tag">统计报表</span><span class="cover-tag">数据维护</span>
+  </div>
+  <div class="cover-meta">
+    <div>系统版本　<b>v1.5.5</b></div><div>分析日期　<b>2026 年 11 月 25 日</b></div>
+    <div>文档版本　<b>Doc v1.0</b></div><div>适用对象　<b>运维工程师 / 调度 / 管理员</b></div>
+    <div>覆盖范围　<b>253 间多媒体教室 · 8 组功能</b></div><div>文档性质　<b>对外使用指引</b></div>
+  </div>
+  <div class="cover-foot">本手册面向最终使用者，按日常操作顺序编排。遇到界面与手册不一致时，请以实际系统提示为准，并联系本单位系统管理员。</div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">00</span>文档信息与本版亮点</h1>
+  <table class="compact fixed">
+    <tbody>
+      <tr><th style="width:17%">文档名称</th><td>东华大学多媒体教室运维系统 · 功能使用手册</td><th style="width:13%">系统版本</th><td>v1.5.5</td></tr>
+      <tr><th>文档版本</th><td>Doc v1.0</td><th>分析日期</th><td>2026-11-25</td></tr>
+      <tr><th>适用对象</th><td>运维工程师、调度人员、系统管理员</td><th>文档性质</th><td>对外使用指引</td></tr>
+      <tr><th>覆盖范围</th><td colspan="3">松江校区 253 间多媒体教室；8 个功能分组、14 个页面的日常操作</td></tr>
+    </tbody>
+  </table>
+
+  <h2>本版值得先看</h2>
+  <div class="grid-2">
+    <div class="card soft"><h4>排课查询更好用</h4><p>月历顶部直接给出可用教室、本月使用过（去重）、使用率与课 / 借 / 考节数；输入教室即可筛出当天使用情况，切换日期仍保留筛选。</p></div>
+    <div class="card soft"><h4>长时间运行更稳</h4><p>数据库并发写入更平稳、报表同步更快、运行日志自动滚动，多人同时填报不容易卡住。</p></div>
+    <div class="card soft"><h4>报表查询更严谨</h4><p>统计区间会先检查日期格式与跨度，避免因填错日期拉出超长查询或得到误导性数字。</p></div>
+    <div class="card soft"><h4>依赖本地，不靠外网</h4><p>Excel 解析、报表生成都在本机完成，局域网内即可多人协同，断网也能继续使用日常功能。</p></div>
+  </div>
+
+  <h2>目录</h2>
+  <div class="toc">
+    <div class="toc-grid">
+      <div>
+        <div class="toc-item"><span class="toc-no">01</span><span><span class="toc-title">为什么选择这套系统</span><br><span class="toc-sub">六个核心优势与功能地图</span></span></div>
+        <div class="toc-item"><span class="toc-no">02</span><span><span class="toc-title">快速开始</span><br><span class="toc-sub">登录、界面结构、工作台</span></span></div>
+        <div class="toc-item"><span class="toc-no">03</span><span><span class="toc-title">日常业务四步</span><br><span class="toc-sub">来电登记、日志、巡视、查询</span></span></div>
+        <div class="toc-item"><span class="toc-no">04</span><span><span class="toc-title">排课查询</span><br><span class="toc-sub">上传、月历、单日、教室筛选</span></span></div>
+      </div>
+      <div>
+        <div class="toc-item"><span class="toc-no">05</span><span><span class="toc-title">档案、知识与统计报表</span><br><span class="toc-sub">设备台账、知识库、六类统计</span></span></div>
+        <div class="toc-item"><span class="toc-no">06</span><span><span class="toc-title">数据维护与配置</span><br><span class="toc-sub">导入导出、备份、配置、账号</span></span></div>
+        <div class="toc-item"><span class="toc-no">07</span><span><span class="toc-title">高效使用建议</span><br><span class="toc-sub">十条提速习惯与常见问题</span></span></div>
+        <div class="toc-item"><span class="toc-no">08</span><span><span class="toc-title">附录</span><br><span class="toc-sub">状态说明、术语、版本信息</span></span></div>
+      </div>
+    </div>
+  </div>
+  <div class="callout">
+    <div class="t">怎么用这本手册</div>
+    <p>第一次使用请按顺序读第 2、3 章，就能完成一天的完整工作。第 4 至 6 章按需查阅。第 1 章介绍系统设计思路，适合希望「用得更明白」的同事，急着上手可以跳过。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">01</span>为什么选择这套系统</h1>
+  <p class="lead">它不是一套通用工单系统，而是照着多媒体教室运维的真实一天做出来的：接电话、派活、填日志、巡楼、查记录、算报表、看教室有没有被占。</p>
+
+  <h2>1.1 为「教室运维」而设计</h2>
+  <p>系统里的一切都围绕教室展开——楼栋与区域、上午 / 下午 / 晚上三个时段、故障类型与紧急度、工程师排班、设备保修预警，以及每天 13 个时段的课 / 借 / 考占用。通用工单系统需要靠自定义字段拼出来的东西，在这里是默认就有的。</p>
+  <div class="kpi-grid">
+    <div class="kpi"><b>253</b><span>间纳管教室</span></div>
+    <div class="kpi"><b>6</b><span>个楼栋 / 区域</span></div>
+    <div class="kpi"><b>3</b><span>个每日工作时段</span></div>
+    <div class="kpi"><b>13</b><span>个排课时段 / 天</span></div>
+  </div>
+
+  <h2>1.2 六个核心优势</h2>
+  <div class="grid-2">
+    <div class="card"><span class="n">01</span><h4>一次录入，全程复用</h4><p>来电登记生成待填报日志，处理后进入日志查询与统计报表，故障分布、工作量、时效满意度都从同一条记录算出，不用重复填表、不用月底重新汇总。</p></div>
+    <div class="card"><span class="n">02</span><h4>多人协同，数据不打架</h4><p>按账号、分组与可访问菜单分配工作范围；保存时自动比对版本，两端同时改会提示刷新而不是悄悄覆盖。当天记录可修改，历史日期保持只读，交接清楚。</p></div>
+    <div class="card"><span class="n">03</span><h4>运维与排课第一次打通</h4><p>上传《值班记录表》PDF，就能在月历和单日视图里看到每间教室的占用情况、可用数量与使用率，安排维护、借用、考试时不必再翻另一套表格。</p></div>
+    <div class="card"><span class="n">04</span><h4>数据自己掌握</h4><p>本机或局域网部署，业务数据存在本单位数据库；Excel 解析与报表生成都在本地完成，不依赖外网服务，也支持随时导出全量备份。</p></div>
+    <div class="card"><span class="n">05</span><h4>导入先预览，不脏数据</h4><p>批量导入 CSV / Excel 时先告诉你能导入多少条、失败多少条以及每条失败原因，确认后才写入；编号冲突自动重编号，单行出错不影响其他行。</p></div>
+    <div class="card"><span class="n">06</span><h4>过程可追溯</h4><p>登录、页面访问与关键业务操作都有留痕，管理员可查询并导出；谁在什么时候改了什么，遇到问题查得到。</p></div>
+  </div>
+
+  <h2>1.3 功能地图</h2>
+  <table class="compact">
+    <thead><tr><th style="width:18%">分组</th><th style="width:30%">页面</th><th>什么时候用</th></tr></thead>
+    <tbody>
+      <tr><td>概览</td><td>工作台</td><td>每天上班第一眼：今日日志、待填报报修、巡视进度、14 天趋势</td></tr>
+      <tr><td>来电受理</td><td>来电登记</td><td>接到教室报修电话，登记并生成待填报日志</td></tr>
+      <tr><td>日志填报</td><td>每日工作日志、巡视管理</td><td>处理后填写措施、批量补录、逐项巡视打卡</td></tr>
+      <tr><td>查询与分析</td><td>日志查询、统计报表、排课查询</td><td>查历史记录、做月度统计、看教室占用</td></tr>
+      <tr><td>资产与知识</td><td>教室 / 设备档案、知识库</td><td>查设备台账与保修、翻故障速查指引</td></tr>
+      <tr><td>数据与配置</td><td>导入 / 导出、基础配置</td><td>批量导入、导出备份、维护教室与字典</td></tr>
+      <tr><td>帮助</td><td>使用说明</td><td>系统内直接查看操作指引</td></tr>
+      <tr><td>系统管理</td><td>用户与权限、审计日志</td><td>管理员维护账号与访问范围、查阅操作留痕</td></tr>
+    </tbody>
+  </table>
+  <div class="callout teal">
+    <div class="t">小提示</div>
+    <p>界面会按账号的可访问范围显示菜单，看不到某个入口是正常现象；窄屏或手机访问时会自动切换为底部导航与卡片列表，桌面端右上角还提供手机预览窗口。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">02</span>快速开始</h1>
+  <h2>2.1 登录与首次使用</h2>
+  <ol>
+    <li>双击桌面图标启动系统，浏览器打开后进入登录页，输入账号与口令。</li>
+    <li><b>首次登录需修改初始口令</b>：系统会要求设置新口令（至少 10 位，且不能与登录名相同），改好后自动进入主界面。</li>
+    <li>初始口令由系统随机生成并写在数据库目录下的说明文件中，首次改密成功后该文件会自动删除，请妥善保管。</li>
+    <li>连续输错会暂时锁定，稍后再试即可；忘记口令请联系本单位系统管理员重置。</li>
+  </ol>
+
+  <h2>2.2 界面结构</h2>
+  <div class="arch">
+    <div class="arch-row">
+      <div class="arch-box dark"><b>左侧导航</b>按 8 组排列的功能入口，只显示当前账号可访问的部分</div>
+      <div class="arch-box teal"><b>中间工作区</b>当前页面的表单、列表与图表；顶部面包屑显示所在位置</div>
+      <div class="arch-box"><b>顶部状态</b>当前账号、版本信息与系统提示</div>
+    </div>
+  </div>
+
+  <h2>2.3 工作台：每天从这里开始</h2>
+  <p>工作台把当天最需要关注的四件事集中在一页，不用逐个菜单翻找：</p>
+  <ul class="tight">
+    <li><b>今日日志</b>：当天已填报与待填报的记录；</li>
+    <li><b>待填报报修</b>：来电登记后尚未填写处理措施的单子；</li>
+    <li><b>巡视进度</b>：三个时段的打卡完成情况；</li>
+    <li><b>教室状态墙 + 14 天趋势</b>：快速判断最近是否集中在某栋楼或某类故障。</li>
+  </ul>
+  <div class="callout">
+    <div class="t">推荐的一天</div>
+    <p>上班先看工作台 → 有电话就「来电登记」→ 处理完在「每日工作日志」补措施 → 按时段做「巡视管理」打卡 → 交接前用「日志查询」确认没有漏填 → 需要交材料时用「统计报表」导出。</p>
+  </div>
+
+  <h2>2.4 几个通用操作</h2>
+  <table class="compact">
+    <thead><tr><th style="width:22%">操作</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>筛选与查询</td><td>多数列表页支持按日期区间、楼栋、教室、状态、故障类型、处理人组合筛选</td></tr>
+      <tr><td>导出</td><td>日志查询可导出明细，统计报表可导出 Excel（6 个工作表）或 PDF 报告</td></tr>
+      <tr><td>打印</td><td>每日工作日志支持打印，系统会自动隐藏导航与操作区</td></tr>
+      <tr><td>保存提示</td><td>保存成功后会给出提示；若提示冲突，请刷新页面后按最新内容重新填写，避免覆盖同事的改动</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">03</span>日常业务四步</h1>
+  <h2>3.1 第一步 · 来电登记</h2>
+  <p>接到报修电话时打开「来电登记」，填写来电时间、教室、故障类型、故障现象与紧急度。系统会按教室所在楼栋推荐工程师，并自动生成编号形如 <span class="mono">WL-YYYYMMDD-NN</span> 的待填报日志。</p>
+  <p><b>紧急度对应响应时限</b>：紧急 120 分钟、常规 480 分钟、低 1440 分钟。登记时选准紧急度，后续时效统计才准确。</p>
+
+  <h2>3.2 第二步 · 每日工作日志</h2>
+  <p>「每日工作日志」按上午 / 下午 / 晚上三个时段组织表格，是最常用的页面：</p>
+  <ul class="tight">
+    <li>支持单条录入、批量填写、历史日期补录、导出与打印；</li>
+    <li>日志类型分为报修处理、日常巡检、主动维护、其他事项；</li>
+    <li>状态流转：<b>待填报 → 已指派 → 处理中 → 已处理 → 已记录</b>，未解决可转「待跟进」，另有「已取消」；</li>
+    <li>普通用户可编辑 / 删除<b>当天</b>记录，历史日期为只读，避免已归档数据被改动。</li>
+  </ul>
+  <div class="callout">
+    <div class="t">把「已处理」写清楚</div>
+    <p>处理措施一栏尽量写「做了什么 + 换了什么 + 是否需复检」，例如「更换投影仪灯泡，开机测试正常，建议下次巡视复查亮度」。这比只写「已修好」更有价值——月底统计故障 TOP、新人查知识库、交接班同事都靠这句话。</p>
+  </div>
+
+  <h2>3.3 第三步 · 巡视管理</h2>
+  <p>系统每天自动生成 3 个时段的巡视任务，逐项打卡即可生成巡检日志。规则是长期的：任何日期仍处「待打卡」且已过时段结束时间的任务会自动完成并标记；巡视中发现异常，可同时生成一条待填报报修，不必再回来电登记重复录入。</p>
+
+  <h2>3.4 第四步 · 日志查询与交接</h2>
+  <p>「日志查询」按日期、楼栋、教室、状态、故障类型、处理人等条件筛选，点开可看详情、编辑当天记录或导出明细。交接班前建议确认四件事：</p>
+  <ol class="tight">
+    <li>当天所有「待填报」是否都已补上处理措施；</li>
+    <li>三个时段巡视是否都已打卡；</li>
+    <li>「待跟进」的单子是否写清下一步与责任人；</li>
+    <li>需要交给下一班的特殊事项是否已记录在备注中。</li>
+  </ol>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">04</span>排课查询</h1>
+  <p class="lead">这是把「教室什么时候空着」和「运维什么时候能进」放到同一张图里的功能，也是本系统区别于普通台账的地方。</p>
+
+  <h2>4.1 上传值班记录表</h2>
+  <ol>
+    <li>进入「排课查询」，选择《值班记录表》PDF；支持一次选多个文件，也可以上传 ZIP 压缩包。</li>
+    <li>系统先做预览，展示解析出的日期、教室数量与占用情况，确认无误后再导入。</li>
+    <li>同一天已有数据时，会提示是否需要覆盖；部分文件解析失败则整批不导入，并列出失败清单，不会出现「导入一半」的状态。</li>
+    <li>上传入口仅对管理员或具备基础配置维护职责的账号开放。</li>
+  </ol>
+
+  <h2>4.2 月历与本月合计</h2>
+  <p>月历按日期展示每天的教室占用概况，顶部直接给出四个汇总数字：<b>可用教室</b>、<b>本月使用过（去重）</b>、<b>使用率</b>，以及<b>课 / 借 / 考的节数与时长</b>。不用自己再拿计算器统计。</p>
+
+  <h2>4.3 单日视图</h2>
+  <p>点某一天进入单日视图，按「教室 × 13 时段」铺开，表头按上午 / 下午 / 晚上三段分组，每格标注课、借或考。适合快速回答「三楼哪间下午空着」「这间教室今天有没有考试」这类问题。</p>
+
+  <h2>4.4 按教室筛选</h2>
+  <p>在筛选框输入教室编号或名称，即可只看这间教室当天的使用情况；<b>切换日期时筛选条件会保留</b>，连续追踪同一间教室很方便。</p>
+
+  <h2>4.5 口径与边界</h2>
+  <table class="compact">
+    <thead><tr><th style="width:26%">项</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>覆盖范围</td><td>目前排课数据覆盖一教、二教（156 间普通教室 + 4 个特殊行）；其余楼栋暂不提供排课占用信息</td></tr>
+      <tr><td>占用类型</td><td>只解析「课 / 借 / 考」三种状态，不包含课程名、教师姓名、借用人</td></tr>
+      <tr><td>更新方式</td><td>每天需上传一个 PDF，系统不会自动抓取外部数据</td></tr>
+      <tr><td>统计口径</td><td>「本月使用过」按教室去重计算；使用率以可用教室为分母，具体以页面展示口径为准</td></tr>
+    </tbody>
+  </table>
+  <div class="callout teal">
+    <div class="t">实用建议</div>
+    <p>安排计划性维护前，先在单日视图确认目标教室当天没被考试或借用占用；批量维护可以在月历里挑使用率低的一天，减少对教学的干扰。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">05</span>档案、知识与统计报表</h1>
+  <h2>5.1 教室与设备档案</h2>
+  <p>「教室 / 设备档案」维护教室清单（含楼栋与区域）和设备台账，设备保修信息会给出预警提示。设备台账与日志里的「教室」字段联动，查某间教室的历史故障、查某类设备的更换记录都很直接。</p>
+
+  <h2>5.2 知识库</h2>
+  <p>把反复出现的故障现象与标准处置步骤沉淀成条目，新人遇到同类问题可以先查再动手。建议与「把已处理写清楚」配合：日志里写得好的处理措施，稍加整理就是一条知识库内容。</p>
+
+  <h2>5.3 统计报表</h2>
+  <table class="compact">
+    <thead><tr><th style="width:26%">统计维度</th><th>能回答的问题</th></tr></thead>
+    <tbody>
+      <tr><td>区间汇总</td><td>这段时间一共处理了多少条、各状态分布如何</td></tr>
+      <tr><td>故障 TOP</td><td>哪类故障最常发生，是否值得做专项维护</td></tr>
+      <tr><td>楼栋 / 教室分布</td><td>问题集中在哪栋楼、哪几间教室</td></tr>
+      <tr><td>工作量</td><td>每位工程师、每个时段的处理量</td></tr>
+      <tr><td>时效与满意度</td><td>响应是否达到紧急度对应的时限</td></tr>
+      <tr><td>趋势与对比</td><td>近 14 天走势、不同区间对比</td></tr>
+    </tbody>
+  </table>
+  <p>选择起止日期后即可出图，可导出 <b>Excel（汇总 / 故障类型 / 楼栋分布 / 教室 TOP / 工作量 / 明细 6 个工作表）</b>或 PDF 报告。查询区间会先校验日期格式与跨度，填错日期会给出提示而不是拉出超长查询。</p>
+
+  <h2>5.4 让报表真正被用起来</h2>
+  <ul class="tight">
+    <li>月度汇报固定用同一口径导出，方便与上月对比；</li>
+    <li>故障 TOP 连续两个月指向同一类设备时，考虑做预防性更换而不是继续单点报修；</li>
+    <li>楼栋分布异常集中时，回到「教室 / 设备档案」核对该楼栋设备批次与保修日期；</li>
+    <li>报表以「来电时间」归属统计区间，跨月日志按来电月份计，做跨月对比时留意这一点。</li>
+  </ul>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">06</span>数据维护与配置</h1>
+  <h2>6.1 导入 / 导出</h2>
+  <p><b>批量导入</b>支持 CSV 与 Excel，必填项为来电时间、教室、故障类型、故障现象；表头支持常见别名，状态与紧急度会做容错映射。系统支持东华大学《每日运维工作日志》月度 Excel 的多 sheet、三行表头格式。</p>
+  <div class="callout">
+    <div class="t">导入三步</div>
+    <p>① 选文件 → ② 看预览（可导入 N 条 / 失败 N 条及逐行原因）→ ③ 确认写入。编号重复会自动重编号，单行出错不影响其他行。导入的故障类型需要在字典内；工程师不在名单会提示，但仍按文本导入。</p>
+  </div>
+  <p><b>导出与备份</b>：可导出统计报表 Excel、CSV 明细，或导出全量 JSON 备份（日志、巡视、教室、故障类型、工程师）。恢复为整体覆盖，操作前有二次确认。</p>
+
+  <h2>6.2 基础配置</h2>
+  <p>维护教室清单、故障类型、工程师名单、工作时段与排班日历。这些字典直接决定来电登记的可选项与报表分类，调整前建议先和相关同事确认。</p>
+
+  <h2>6.3 账号与访问范围</h2>
+  <p>管理员在「用户与权限」里维护账号、用户组与可访问菜单（12 个菜单项）。一个账号的最终可访问范围是<b>个人勾选 + 所在用户组带入</b>的合计，因此调整时两处都要看：只取消个人勾选、但账号仍在某个用户组内，该菜单依然可见。用户管理与审计日志两个页面仅管理员可见。</p>
+
+  <h2>6.4 审计日志</h2>
+  <p>记录登录、页面访问与关键业务操作，管理员可按时间、账号、类别筛选并导出 CSV。排查「这条记录谁改的」时从这里入手。</p>
+
+  <h2>6.5 数据保存在哪里</h2>
+  <p>业务数据保存在本单位的本地数据库中，由系统统一管理，不需要连接外部云服务；局域网内的多台电脑可以共同使用同一套数据。日常请通过「导出全量 JSON」定期留存备份。</p>
+
+  <h2>6.6 备份与恢复的三条纪律</h2>
+  <ol class="tight">
+    <li><b>恢复前先导出当前数据</b>：恢复是整体覆盖，先留一份可回退的快照；</li>
+    <li><b>恢复后核对当天记录</b>：确认备份之后新增的日志没有被覆盖；</li>
+    <li><b>批量导入前先看预览</b>：失败条数与原因都在预览里，确认后再写入。</li>
+  </ol>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">07</span>高效使用建议与常见问题</h1>
+  <h2>7.1 十条提速建议</h2>
+  <table class="compact">
+    <thead><tr><th style="width:7%">#</th><th>建议</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>每天先看工作台，不逐个菜单找待办</td></tr>
+      <tr><td>2</td><td>接电话当场登记，别攒到下班凭记忆补</td></tr>
+      <tr><td>3</td><td>处理措施写「动作 + 结果 + 是否复检」，一句话省掉后面三次沟通</td></tr>
+      <tr><td>4</td><td>巡视按系统给的时段打卡，异常顺手生成报修</td></tr>
+      <tr><td>5</td><td>计划维护前查排课单日视图，避开考试与借用</td></tr>
+      <tr><td>6</td><td>追踪某间教室时，用教室筛选并直接切换日期</td></tr>
+      <tr><td>7</td><td>批量导入一定看预览，尤其是月度 Excel</td></tr>
+      <tr><td>8</td><td>月度汇报固定同一统计口径导出，便于对比</td></tr>
+      <tr><td>9</td><td>保存遇到冲突提示时先刷新，别反复提交旧内容</td></tr>
+      <tr><td>10</td><td>交接前用日志查询过一遍「待填报 / 待跟进」</td></tr>
+    </tbody>
+  </table>
+
+  <h2>7.2 常见问题</h2>
+  <table>
+    <thead><tr><th style="width:34%">现象</th><th>怎么处理</th></tr></thead>
+    <tbody>
+      <tr><td>登录后看不到某个菜单</td><td>该菜单不在当前账号的可访问范围内，属正常现象；确需使用请联系管理员调整账号或用户组</td></tr>
+      <tr><td>历史日期的日志改不了</td><td>设计如此：当天记录可编辑，历史日期只读，保证已归档数据稳定</td></tr>
+      <tr><td>保存时提示内容冲突</td><td>说明同事已更新过数据，刷新页面后按最新内容重新填写再保存</td></tr>
+      <tr><td>导入提示部分行失败</td><td>按预览中的失败原因修正源文件（常见为必填项缺失、故障类型不在字典内），再重新导入</td></tr>
+      <tr><td>统计数字和手工算的不一致</td><td>先确认统计区间与「按来电时间归属」的口径，跨月日志按来电月份计</td></tr>
+      <tr><td>排课查询里找不到某栋楼</td><td>目前排课数据覆盖一教、二教，其余楼栋暂不提供占用信息</td></tr>
+      <tr><td>忘了口令 / 账号被锁定</td><td>联系本单位系统管理员重置；连续输错导致的临时锁定稍后自动解除</td></tr>
+      <tr><td>手机上排版不一样</td><td>窄屏会自动切换为底部导航 + 卡片列表，功能入口一致</td></tr>
+    </tbody>
+  </table>
+
+  <h2>7.3 遇到问题怎么反馈</h2>
+  <p>反馈时尽量提供：账号、使用的功能页面、操作时间、具体点了什么、页面提示原文，以及截图。信息越完整，定位越快。涉及数据异常时，请先说明影响范围，不要自行重复导入或恢复，避免扩大影响。</p>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">08</span>附录</h1>
+  <h2>8.1 日志状态速查</h2>
+  <div class="flow">
+    <div class="flow-step"><b>待填报</b>已登记未填写</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>已指派</b>分派到人</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>处理中</b>现场处置</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>已处理</b>措施已填</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>已记录</b>进入统计</div>
+  </div>
+  <p class="note">另有「未解决转待跟进」与「已取消」。紧急度响应时限：紧急 120 分钟、常规 480 分钟、低 1440 分钟。</p>
+
+  <h2>8.2 名词解释</h2>
+  <table class="compact">
+    <tbody>
+      <tr><th style="width:26%">日志编号</th><td>形如 <span class="mono">WL-YYYYMMDD-NN</span>，来电登记时自动生成</td></tr>
+      <tr><th>三个时段</th><td>上午 / 下午 / 晚上，工作日志与巡视任务都按此时段组织</td></tr>
+      <tr><th>课 / 借 / 考</th><td>排课表中的三种教室占用状态</td></tr>
+      <tr><th>可用教室</th><td>当天未被占用的教室数量，作为使用率的分母</td></tr>
+      <tr><th>全量备份</th><td>导出的 JSON 文件，包含日志、巡视、教室、故障类型与工程师数据</td></tr>
+    </tbody>
+  </table>
+
+  <h2>8.3 版本与文档信息</h2>
+  <table class="compact">
+    <tbody>
+      <tr><th style="width:26%">系统名称</th><td>东华大学多媒体教室运维系统</td></tr>
+      <tr><th>系统版本</th><td><b>v1.5.5</b></td></tr>
+      <tr><th>文档版本</th><td>Doc v1.0</td></tr>
+      <tr><th>分析日期</th><td><b>2026 年 11 月 25 日</b></td></tr>
+      <tr><th>适用范围</th><td>松江校区 253 间多媒体教室的日常运维业务</td></tr>
+      <tr><th>文档性质</th><td>对外功能使用指引</td></tr>
+    </tbody>
+  </table>
+
+  <hr>
+  <p class="note center">东华大学多媒体教室运维系统 · 功能使用手册　|　系统版本 v1.5.5　|　文档版本 Doc v1.0　|　分析日期 2026-11-25</p>
+  <p class="note center">本手册依据 2026-11-25 对系统功能与配置的梳理编制。界面如因后续版本调整而与手册略有差异，请以系统内提示为准，并联系本单位系统管理员。</p>
+</div>
+
+</body>
+</html>

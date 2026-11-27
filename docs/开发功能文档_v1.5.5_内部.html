@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>东华大学多媒体教室运维系统 · 开发功能文档（内部）v1.5.5</title>
+<link rel="stylesheet" href="_assets/doc.css">
+</head>
+<body>
+
+<div class="cover page">
+  <div class="cover-top"><span class="cover-logo">DHU</span><span>东华大学信息中心 · 研发参考</span></div>
+  <div class="cover-kicker">Internal Engineering Document</div>
+  <h1>多媒体教室<br>运维系统</h1>
+  <div class="cover-sub">开发功能文档</div>
+  <div class="cover-line"></div>
+  <p class="cover-desc">面向研发、测试与实施的功能实现说明：系统架构、模块清单、数据契约、工程机制、测试与发布链路，并给出下一阶段的优化改进清单与优先级建议。</p>
+  <div class="cover-tags">
+    <span class="cover-tag">架构与数据流</span><span class="cover-tag">功能实现</span><span class="cover-tag">接口与数据契约</span>
+    <span class="cover-tag">测试与发布</span><span class="cover-tag">优化路线</span>
+  </div>
+  <div class="cover-meta">
+    <div>系统版本　<b>v1.5.5</b></div><div>分析日期　<b>2026 年 11 月 25 日</b></div>
+    <div>文档版本　<b>Doc v1.0</b></div><div>分析基线　<b>D:\File\AI\dhu 当前磁盘状态</b></div>
+    <div>适用读者　<b>研发 / 测试 / 实施 / 运维</b></div><div>密级　<b>内部资料 · 请勿外传</b></div>
+  </div>
+  <div class="cover-foot">内部技术文档，包含实现细节、当前工作区状态与风险判断，请勿对外分发。配套资料：README.md、开发文档.md、docs/api.md、功能使用手册（对外版）。</div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">00</span>文档信息与摘要</h1>
+  <table class="compact fixed">
+    <tbody>
+      <tr><th style="width:17%">文档名称</th><td>东华大学多媒体教室运维系统 · 开发功能文档（内部参考）</td><th style="width:13%">系统版本</th><td>v1.5.5</td></tr>
+      <tr><th>文档版本</th><td>Doc v1.0</td><th>分析日期</th><td>2026-11-25</td></tr>
+      <tr><th>分析基线</th><td colspan="3"><span class="mono">D:\File\AI\dhu</span> 当前磁盘状态；版本取自根目录 <span class="mono">version.json</span>（buildTime 2026-11-21 18:13:11 +08:00）</td></tr>
+      <tr><th>适用读者</th><td>研发、测试、实施与运维人员</td><th>密级</th><td>内部</td></tr>
+      <tr><th>覆盖范围</th><td colspan="3">功能地图、实现机制、接口与数据契约、测试与构建链路、优化改进建议</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout warn">
+    <div class="t">基线说明（阅读前必看）</div>
+    <p>本次分析以磁盘实际文件为准。当前 git 工作区存在 <b>10 个已修改文件 + 1 个新增文件未提交</b>（含 <span class="mono">server.py</span>、<span class="mono">report_pdf.py</span>、<span class="mono">schedule_parser.py</span>、<span class="mono">assets/views-reports.js</span> 等，以及新增的一次性导入工具 <span class="mono">assets/views-ops-import.js</span>）。因此「v1.5.5 已发布基线」与「当前在研代码」并不完全一致，本文档描述以已发布基线为主，在研改动在第 1 章单独标注。详见第 9 章 P1-02。</p>
+  </div>
+
+  <h2>摘要</h2>
+  <p>系统是一套面向东华大学松江校区 <b>253 间多媒体教室</b>的垂直运维平台：Flask + SQLite 后端、原生 JavaScript 单页前端，PyInstaller 打包为 Windows 一键安装包，支持单机或局域网部署。当前 v1.5.5 是一次「稳定性与可运维」版本，核心是把此前能跑的功能变成可长期运行的系统：SQLite WAL 与忙等待、报表宽表按主键增量同步、运行日志滚动、报表区间参数校验、依赖清单固化、一键回归脚本。</p>
+  <p>功能上覆盖报修受理、每日工作日志、巡视打卡、日志查询、统计报表、排课查询、教室与设备档案、知识库、导入导出、基础配置、账号与访问范围、审计留痕，共 <b>8 个导航分组 / 14 个页面</b>。工程上已经具备乐观锁、服务端权限校验、导入预览、备份恢复、审计留痕、自动化测试与版本回滚等机制，不是演示型原型。</p>
+  <p>本册的核心判断是：<b>功能闭环已经完成，当前瓶颈从「有没有」转为「能不能稳定地长期跑、能不能安全地改」</b>。第 9 章据此给出 P1/P2/P3 三级优化清单，其中前两条（文档版本不同步、工作区未提交基线）成本极低但直接影响交付可信度，建议优先处理。</p>
+
+  <div class="kpi-grid">
+    <div class="kpi"><b>253</b><span>纳管教室（6 个楼栋）</span></div>
+    <div class="kpi"><b>44</b><span>路由定义 / 36 个唯一接口</span></div>
+    <div class="kpi"><b>16,423</b><span>核心代码行（后端 + 前端 JS）</span></div>
+    <div class="kpi"><b>21</b><span>测试与诊断脚本</span></div>
+  </div>
+
+  <h2>阅读路径</h2>
+  <div class="grid-3">
+    <div class="card soft"><span class="n">NEW</span><h4>第一次接手项目</h4><p>先读第 2 章建立架构认知，再读第 3 章功能地图，最后按第 4 章理解关键机制。</p></div>
+    <div class="card soft"><span class="n">DEV</span><h4>改功能 / 修缺陷</h4><p>第 3 章找模块对应文件，第 5 章查接口与数据契约，第 6 章确认回归范围。</p></div>
+    <div class="card soft"><span class="n">OPS</span><h4>发布与现场</h4><p>第 7 章构建与回滚，第 8 章现存约束，第 9 章优化清单与验收标准。</p></div>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">CONTENTS</span>目录</h1>
+  <div class="toc">
+    <div class="toc-grid">
+      <div>
+        <div class="toc-item"><span class="toc-no">01</span><span><span class="toc-title">版本范围与当前状态</span><br><span class="toc-sub">版本沿革、交付物、在研改动</span></span></div>
+        <div class="toc-item"><span class="toc-no">02</span><span><span class="toc-title">总体架构与技术栈</span><br><span class="toc-sub">分层、部署形态、代码结构、数据流</span></span></div>
+        <div class="toc-item"><span class="toc-no">03</span><span><span class="toc-title">功能地图与模块实现</span><br><span class="toc-sub">14 个页面、关键文件、实现要点</span></span></div>
+        <div class="toc-item"><span class="toc-no">04</span><span><span class="toc-title">关键工程机制</span><br><span class="toc-sub">乐观锁、账号体系、增量同步、排课</span></span></div>
+        <div class="toc-item"><span class="toc-no">05</span><span><span class="toc-title">接口与数据契约</span><br><span class="toc-sub">接口分类、错误码、数据表</span></span></div>
+      </div>
+      <div>
+        <div class="toc-item"><span class="toc-no">06</span><span><span class="toc-title">测试与质量</span><br><span class="toc-sub">测试矩阵、一键回归、覆盖缺口</span></span></div>
+        <div class="toc-item"><span class="toc-no">07</span><span><span class="toc-title">构建、发布与回滚</span><br><span class="toc-sub">版本来源、产物、回滚方式</span></span></div>
+        <div class="toc-item"><span class="toc-no">08</span><span><span class="toc-title">现存约束与已知限制</span><br><span class="toc-sub">设计取舍、边界条件</span></span></div>
+        <div class="toc-item"><span class="toc-no">09</span><span><span class="toc-title">优化与改进建议</span><br><span class="toc-sub">P1 / P2 / P3 清单、路线图、验收</span></span></div>
+        <div class="toc-item"><span class="toc-no">10</span><span><span class="toc-title">附录</span><br><span class="toc-sub">文件地图、命令速查、术语</span></span></div>
+      </div>
+    </div>
+  </div>
+  <div class="callout">
+    <div class="t">文档约定</div>
+    <p>「现状」表示当前代码已实现；「建议」表示可排期的改进；P1 / P2 / P3 分别对应下一迭代、季度内、长期。所有相对路径以项目根 <span class="mono">D:\File\AI\dhu</span> 为基准。文中数字均来自 2026-11-25 对源码、版本文件与仓库状态的只读核查。</p>
+  </div>
+
+  <h2>配套资料</h2>
+  <div class="grid-3">
+    <div class="card soft"><span class="n">DOC</span><h4>README.md / 开发文档.md</h4><p>部署、环境变量、数据模型与版本沿革的完整记录；本册是面向研发的 v1.5.5 切片。</p></div>
+    <div class="card soft"><span class="n">API</span><h4>docs/api.md</h4><p>接口清单与访问要求，由 <span class="mono">docs/_gen_api_md.py</span> 静态解析生成，不导入服务、无建库副作用。</p></div>
+    <div class="card soft"><span class="n">USER</span><h4>功能使用手册（对外版）</h4><p>面向最终用户的操作指引与系统优势说明，与本册同期编制、同一版本号与分析日期。</p></div>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">01</span>版本范围与当前状态</h1>
+  <p class="lead">v1.5.5 是一次偏工程侧的版本：没有新增大功能，重点是把并发、同步、日志、参数校验和回归流程补齐，让系统在长期运行下更可控。</p>
+
+  <h2>1.1 版本信息</h2>
+  <table class="compact">
+    <thead><tr><th style="width:20%">项</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td>版本号</td><td><b>v1.5.5</b>（根目录 <span class="mono">version.json</span>；<span class="mono">assets/version.json</span> / <span class="mono">assets/version.js</span> 由打包脚本同步）</td></tr>
+      <tr><td>构建时间</td><td>2026-11-21 18:13:11 +08:00</td></tr>
+      <tr><td>版本说明</td><td>稳定性：SQLite WAL/busy_timeout、mart 增量同步、运行日志轮转、报表参数校验、requirements 与一键回归</td></tr>
+      <tr><td>仓库基线</td><td><span class="mono">main</span> 分支，最近提交 <span class="mono">c1db66a</span>（纳入 v1.5.4 文档）</td></tr>
+      <tr><td>分析日期</td><td>2026-11-25</td></tr>
+    </tbody>
+  </table>
+
+  <h2>1.2 版本沿革（与本次分析相关）</h2>
+  <table>
+    <thead><tr><th style="width:13%">版本</th><th style="width:30%">主题</th><th>对当前代码的影响</th></tr></thead>
+    <tbody>
+      <tr><td>v1.5.1</td><td>服务端权限校验</td><td><span class="mono">/api/state</span> 按「本次发生变化的顶层域」校验权限点，越权返回 403 且不写库；报表类接口与 CSV 导出加访问校验。至今仍是账号体系的核心实现。</td></tr>
+      <tr><td>v1.5.3</td><td>排课查询</td><td>新增 PDF 导入、月历 / 日视图、课 / 借 / 考统计；排课数据独立于业务 state 存储。</td></tr>
+      <tr><td>v1.5.4</td><td>排课增强与打包优化</td><td>教室筛选、可用 / 使用过 / 使用率汇总、三时段分组；通过自定义 PyInstaller hook 排除非必要模型，显著减小服务端体积。</td></tr>
+      <tr><td><b>v1.5.5</b></td><td>稳定性与可运维</td><td>WAL、<span class="mono">busy_timeout=5000</span>、mart 按主键增量同步与启动回填、5MB×3 运行日志轮转、报表区间 ≤400 天校验、<span class="mono">requirements.txt</span> / <span class="mono">requirements-dev.txt</span>、<span class="mono">tools/run_regression.ps1</span>。</td></tr>
+    </tbody>
+  </table>
+
+  <h2>1.3 当前在研改动（未纳入发布基线）</h2>
+  <p>git 工作区显示 <b>10 个文件已修改、1 个文件新增</b>，合计约 +508 / −107 行，主要方向：</p>
+  <ul class="tight">
+    <li>报表侧：<span class="mono">assets/views-reports.js</span>（+181）、<span class="mono">report_pdf.py</span>（+48）与 <span class="mono">server.py</span> 的报表参数处理；</li>
+    <li>排课侧：<span class="mono">assets/views-schedule.js</span>、<span class="mono">schedule_parser.py</span> 与 <span class="mono">tests/test_schedule.py</span>（+87）；</li>
+    <li>端到端：<span class="mono">tests/ui_selftest.py</span>（+139）继续与前端对齐；</li>
+    <li>新增 <span class="mono">assets/views-ops-import.js</span>：<b>管理员专用的一次性「运维工作台导入」工具</b>，已在 <span class="mono">app.js</span> 注册路由但不加入侧栏导航，<span class="mono">index.html</span> 已引入脚本。</li>
+  </ul>
+  <div class="callout warn">
+    <div class="t">对文档使用者的影响</div>
+    <p>上述改动尚未提交、也未打包发布。若以磁盘代码运行结果对照本册描述，报表与排课页面可能出现差异。发布前应先明确基线（提交或建分支），再重新打包，避免「文档说的是 v1.5.5，实际跑的是混合状态」。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">02</span>总体架构与技术栈</h1>
+  <h2>2.1 分层与数据流</h2>
+  <div class="arch">
+    <div class="arch-row">
+      <div class="arch-box dark"><b>浏览器 · 单页前端</b>原生 JS，21 个 <span class="mono">assets/*.js</span>；按 8 组导航组织 14 个页面；≤900px 自动切换移动端布局</div>
+    </div>
+    <div class="arch-arrow">▼　HTTP / JSON（<span class="mono">/api/*</span>）</div>
+    <div class="arch-row">
+      <div class="arch-box teal"><b>Flask 服务层</b><span class="mono">server.py</span>：路由、账号与访问控制、参数校验、审计、导入导出、报表、排课</div>
+    </div>
+    <div class="arch-arrow">▼</div>
+    <div class="arch-row">
+      <div class="arch-box"><b>业务 state</b>单行 JSON + <span class="mono">rev</span> 乐观锁</div>
+      <div class="arch-box"><b>报表宽表</b><span class="mono">tickets_mart</span> / <span class="mono">patrols_mart</span> / <span class="mono">devices_mart</span></div>
+      <div class="arch-box"><b>排课数据</b><span class="mono">schedule_days</span> / <span class="mono">schedule_rooms</span></div>
+      <div class="arch-box"><b>账号与审计</b><span class="mono">users</span> / <span class="mono">sessions</span> / <span class="mono">audit_logs</span> 等</div>
+    </div>
+  </div>
+  <div class="callout">
+    <div class="t">一条重要约束</div>
+    <p>系统<b>不是纯前端应用</b>。前端所有数据读写都走 <span class="mono">/api/*</span>，必须先启动服务端；直接打开 <span class="mono">index.html</span> 会停在登录页且取不到数据。早期「纯前端 + localStorage」方案已被后端方案取代。</p>
+  </div>
+
+  <h2>2.2 技术栈与取舍</h2>
+  <table>
+    <thead><tr><th style="width:20%">层</th><th style="width:30%">选型</th><th>取舍理由 / 现状</th></tr></thead>
+    <tbody>
+      <tr><td>后端</td><td>Python + Flask 3.1.3</td><td>依赖少、单机部署简单；<span class="mono">server.py</span> 单文件承载全部路由，便于打包但已较长</td></tr>
+      <tr><td>存储</td><td>SQLite（WAL）</td><td>零运维、单文件备份；业务数据整体存为单行 JSON，报表另建宽表</td></tr>
+      <tr><td>前端</td><td>原生 JS + 本地 SheetJS</td><td>无构建链、无外网依赖；Excel 读写走 <span class="mono">vendor/xlsx.full.min.js</span></td></tr>
+      <tr><td>排课解析</td><td>PyMuPDF 2.1</td><td>解析《值班记录表》PDF；打包时排除 layout/ONNX 模型控制体积</td></tr>
+      <tr><td>报表输出</td><td>reportlab 5.1.0 / openpyxl</td><td>PDF 报表与 6-sheet Excel 导出均在本地生成</td></tr>
+      <tr><td>交付</td><td>PyInstaller</td><td>产出服务端、启动器、安装程序三个可执行文件与一键安装包</td></tr>
+    </tbody>
+  </table>
+
+  <h2>2.3 部署形态与运行参数</h2>
+  <table class="compact">
+    <thead><tr><th style="width:26%">项</th><th>默认值 / 说明</th></tr></thead>
+    <tbody>
+      <tr><td>监听与端口</td><td>默认 <span class="mono">127.0.0.1:8420</span>；程序目录 <span class="mono">access.txt</span> 写 <span class="mono">lan</span> 可开放局域网（安装器提供选项，默认不勾选）</td></tr>
+      <tr><td>数据目录</td><td>开发：<span class="mono">data/dhu_ops.db</span>；打包后：<span class="mono">%ProgramData%\DHU-Ops\dhu_ops.db</span></td></tr>
+      <tr><td>环境变量</td><td><span class="mono">DHU_OPS_PORT</span> / <span class="mono">DHU_OPS_DB</span> / <span class="mono">DHU_OPS_HOST</span> / <span class="mono">DHU_OPS_INITIAL_ADMIN_PWD</span>（仅测试用）</td></tr>
+      <tr><td>SQLite 参数</td><td><span class="mono">journal_mode=WAL</span>、<span class="mono">busy_timeout=5000</span>、<span class="mono">foreign_keys=ON</span></td></tr>
+      <tr><td>运行日志</td><td>数据库目录 <span class="mono">logs/server.log</span>，<span class="mono">RotatingFileHandler</span> 5MB × 3 份；与审计表分离</td></tr>
+    </tbody>
+  </table>
+
+  <h2>2.4 代码结构</h2>
+  <table class="compact">
+    <thead><tr><th style="width:30%">路径</th><th style="width:14%">规模</th><th>职责</th></tr></thead>
+    <tbody>
+      <tr><td><span class="mono">server.py</span></td><td>核心后端</td><td>44 个路由定义、账号体系、数据契约、报表、排课、备份、审计</td></tr>
+      <tr><td><span class="mono">assets/*.js</span></td><td>21 个文件</td><td><span class="mono">app.js</span> 路由与导航、<span class="mono">store.js</span> 数据层、<span class="mono">views-*.js</span> 各页面视图</td></tr>
+      <tr><td><span class="mono">schedule_parser.py</span></td><td>排课解析</td><td>从 PDF 抽取教室 × 13 时段占用，输出课 / 借 / 考位图</td></tr>
+      <tr><td><span class="mono">report_pdf.py</span></td><td>PDF 报表</td><td>由报表数据生成可打印的统计报告</td></tr>
+      <tr><td><span class="mono">tests/、tools/</span></td><td>21 个 py 脚本</td><td>回归用例、端到端、冒烟、诊查、一键回归与打包辅助脚本</td></tr>
+      <tr><td><span class="mono">docs/</span></td><td>文档与脚本</td><td>接口文档、历版 PDF、文档渲染脚本、截图资源</td></tr>
+    </tbody>
+  </table>
+  <p class="note">核心代码合计约 16,423 行（<span class="mono">server.py</span> + <span class="mono">schedule_parser.py</span> + <span class="mono">report_pdf.py</span> + 21 个前端 JS 文件，按磁盘实际行数统计）。</p>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">03</span>功能地图与模块实现</h1>
+  <p class="sec-intro">侧栏 8 组 / 14 个页面，来自 <span class="mono">assets/app.js</span> 的 NAV 定义；权限点与菜单一一对应。</p>
+  <table>
+    <thead><tr><th style="width:15%">分组</th><th style="width:19%">页面</th><th style="width:36%">功能要点</th><th>关键实现</th></tr></thead>
+    <tbody>
+      <tr><td>概览</td><td>工作台</td><td>今日日志、待填报报修、巡视进度、教室状态墙、14 天趋势</td><td><span class="mono">views-dashboard.js</span></td></tr>
+      <tr><td>来电受理</td><td>来电登记</td><td>按楼栋推荐工程师，生成 <span class="mono">WL-YYYYMMDD-NN</span> 待填报日志</td><td><span class="mono">views-intake.js</span></td></tr>
+      <tr><td rowspan="2">日志填报</td><td>每日工作日志</td><td>上午 / 下午 / 晚上三时段表格，填报、补录、批量、导出、打印</td><td><span class="mono">views-daily-log.js</span></td></tr>
+      <tr><td>巡视管理</td><td>每天自动生成 3 个时段任务，逐项打卡生成巡检日志</td><td><span class="mono">views-patrol.js</span></td></tr>
+      <tr><td rowspan="3">查询与分析</td><td>日志查询</td><td>多条件筛选、详情、编辑、导出；历史日期只读</td><td><span class="mono">views-tickets.js</span></td></tr>
+      <tr><td>统计报表</td><td>区间统计、故障 TOP、楼栋 / 教室分布、工作量、时效与满意度</td><td><span class="mono">views-reports.js</span></td></tr>
+      <tr><td>排课查询</td><td>上传值班记录 PDF（可多选 / ZIP）、月历 + 单日教室 × 13 时段、课 / 借 / 考、教室筛选、使用率</td><td><span class="mono">views-schedule.js</span></td></tr>
+      <tr><td rowspan="2">资产与知识</td><td>教室 / 设备档案</td><td>教室清单（含区域）、设备台账与保修预警</td><td><span class="mono">views-assets.js</span></td></tr>
+      <tr><td>知识库</td><td>故障速查与操作指引</td><td><span class="mono">views-kb.js</span></td></tr>
+      <tr><td rowspan="2">数据与配置</td><td>导入 / 导出</td><td>CSV / XLSX 导入预览、Excel 报表、CSV 明细、全量 JSON 备份恢复</td><td><span class="mono">views-data.js</span></td></tr>
+      <tr><td>基础配置</td><td>教室、故障类型、工程师、时段、排班日历</td><td><span class="mono">views-settings.js</span></td></tr>
+      <tr><td>帮助</td><td>使用说明</td><td>内嵌操作指引</td><td><span class="mono">views-help.js</span></td></tr>
+      <tr><td rowspan="2">系统管理</td><td>用户与权限</td><td>仅管理员：账号、用户组、12 个权限点</td><td><span class="mono">views-user-manage.js</span></td></tr>
+      <tr><td>审计日志</td><td>仅管理员：登录 / 页面访问 / 业务操作留痕，可导出 CSV</td><td><span class="mono">views-audit.js</span></td></tr>
+    </tbody>
+  </table>
+
+  <h2>3.1 业务流程与规则</h2>
+  <div class="flow">
+    <div class="flow-step"><b>待填报</b>来电登记生成</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>已指派</b>分派工程师</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>处理中</b>现场处置</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>已处理</b>填写措施</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>已记录</b>进入统计</div>
+  </div>
+  <ul class="tight">
+    <li>另有「未解决转待跟进」「已取消」分支；紧急度 SLA 响应时限：紧急 120 分钟、常规 480 分钟、低 1440 分钟。</li>
+    <li>日志类型：报修处理、日常巡检、主动维护、其他事项。</li>
+    <li>巡视是长期规则：任何日期仍处「待打卡」且已过时段结束时间的任务会自动完成并写 <span class="mono">auto</span> 标记；发现异常可同时生成待填报报修。</li>
+  </ul>
+
+  <h2>3.2 值得保留的实现要点</h2>
+  <div class="grid-2">
+    <div class="card soft"><h4>先预览再写入</h4><p>CSV / XLSX 导入先给出「可导入 N 条 / 失败 N 条」及逐行原因，确认后才落库；编号重复自动重编号，单行出错不影响其他行；支持月度 Excel 多 sheet、三行表头。</p></div>
+    <div class="card soft"><h4>本地化与离线可用</h4><p>Excel 解析用仓库内 SheetJS，不请求外网；局域网部署即可多人协同，不依赖云端服务。</p></div>
+    <div class="card soft"><h4>排课与业务数据分离</h4><p>排课走独立表与原始 PDF 目录，不塞进单行业务 state，避免位图数据膨胀影响主流程。</p></div>
+    <div class="card soft"><h4>统计口径可解释</h4><p>月历汇总直接给出可用教室、本月使用过（去重）、使用率与课 / 借 / 考节数时长，并在页面写明口径，减少口头约定。</p></div>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">04</span>关键工程机制</h1>
+  <h2>4.1 业务 state 与乐观锁</h2>
+  <p>业务数据（<span class="mono">settings</span> / <span class="mono">tickets</span> / <span class="mono">patrols</span> / <span class="mono">assets</span> 等）整体存 <span class="mono">state</span> 表单行 JSON，靠 <span class="mono">rev</span> 做并发控制：GET 下发 <span class="mono">rev</span>，客户端 POST 回带 <span class="mono">baseRev</span>，不一致返回 <b>409</b> 并附最新 state，前端刷新后重试。</p>
+  <div class="callout danger">
+    <div class="t">当前实现的缺口</div>
+    <p><span class="mono">server.py</span> 的 <span class="mono">put_state()</span> 中 <span class="mono">base_rev = obj.pop('baseRev', None)</span>，且仅在 <span class="mono">base_rev is not None</span> 时才校验；代码注释明确写「不携带 baseRev 的旧客户端保持原有覆盖行为（向后兼容）」。也就是说<b>不带该参数即可退回整体覆盖</b>。局域网多端同时写入时存在互覆盖风险，详见第 9 章 P1-03。</p>
+  </div>
+
+  <h2>4.2 账号体系与访问控制</h2>
+  <table class="compact">
+    <thead><tr><th style="width:24%">机制</th><th>实现</th></tr></thead>
+    <tbody>
+      <tr><td>三层模型</td><td>用户 → 用户组 → 权限点；12 个可勾选权限点与菜单一一对应，用户管理与审计两页不进勾选列表、仅管理员可见</td></tr>
+      <tr><td>有效访问范围</td><td><b>个人权限 ∪ 所在用户组权限</b>（<span class="mono">effective_permissions()</span>）。管理员返回全部；因此只收回个人勾选、未移出用户组时，菜单与接口仍可访问</td></tr>
+      <tr><td>口令存储</td><td>PBKDF2-HMAC-SHA256 20 万次迭代 + 独立 salt；旧单轮哈希登录时自动升级；会话 token 存 <span class="mono">sessions</span> 表，24 小时过期</td></tr>
+      <tr><td>首次使用</td><td>生成随机 12 位管理员初始口令写入数据库目录下的说明文件，首次登录强制改密，成功后自动删除；口令至少 10 位且不得与登录名相同</td></tr>
+      <tr><td>服务端校验</td><td><span class="mono">/api/state</span> 按本次<b>发生变化的顶层域</b>检查权限点，越权 403 + <span class="mono">denied</span> 列表且不写库；管理员恒放行、首次空库写入放行、未改动字段原样提交不受影响</td></tr>
+      <tr><td>审计</td><td>登录、页面访问、业务操作分类留痕；审计上报按类别校验访问范围</td></tr>
+    </tbody>
+  </table>
+  <p class="note">设计取舍：按「变化域」而不是给 <span class="mono">/api/state</span> 挂固定权限点，是因为该接口是一次性整体覆盖写入，固定权限会误伤只改自己模块的普通用户。</p>
+
+  <h2>4.3 v1.5.5 的稳定性改造</h2>
+  <div class="grid-2">
+    <div class="card soft"><h4>WAL + 忙等待</h4><p>启动时设置并持久化 <span class="mono">journal_mode=WAL</span>，每连接 <span class="mono">busy_timeout=5000</span>；并发写入遇到瞬时锁冲突时等待而非直接失败。</p></div>
+    <div class="card soft"><h4>宽表增量同步</h4><p><span class="mono">mart_sync()</span> 按主键只更新内容变化的行并删除缺失行，服务启动时 <span class="mono">mart_backfill()</span> 回填；避免每次保存全量重建三张宽表。</p></div>
+    <div class="card soft"><h4>运行日志轮转</h4><p><span class="mono">RotatingFileHandler</span> 5MB × 3 份，记录启动、保存耗时、宽表变更、备份恢复等；与审计表职责分离。</p></div>
+    <div class="card soft"><h4>参数校验前置</h4><p>区间查询要求 <span class="mono">from</span> / <span class="mono">to</span>（YYYY-MM-DD）、结束不早于开始、跨度 ≤ 400 天，越界返回 400 而非进入查询。</p></div>
+  </div>
+
+  <h2>4.4 排课模块</h2>
+  <ul class="tight">
+    <li><b>输入</b>：《值班记录表》PDF（单文件、多选或 ZIP），由 PyMuPDF 解析出教室 × 13 时段占用，表头按上午 / 下午 / 晚上三段分组。</li>
+    <li><b>存储</b>：<span class="mono">schedule_days</span>（每天一行，13 时段 JSON）与 <span class="mono">schedule_rooms</span>（每间教室的课 / 借位图）；原始 PDF 存数据库目录 <span class="mono">schedules/&lt;date&gt;.pdf</span>；不参与 <span class="mono">/api/state</span> 全量读写。</li>
+    <li><b>写入策略</b>：整日事务替换，同一天重复上传需确认覆盖；部分文件解析失败则整批不导入，返回失败清单。</li>
+    <li><b>统计</b>：月历顶部汇总可用教室、本月使用过（去重）、使用率、课 / 借 / 考节数与时长；支持输入教室筛选当天使用情况，切换日期保留筛选条件。</li>
+  </ul>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">05</span>接口与数据契约</h1>
+  <h2>5.1 接口分类</h2>
+  <p>当前 <span class="mono">server.py</span> 共 <b>44 个路由定义 / 36 个唯一路径</b>（同路径多方法）。按用途分组如下，完整字段说明见 <span class="mono">docs/api.md</span>。</p>
+  <table class="compact">
+    <thead><tr><th style="width:22%">类别</th><th style="width:42%">代表路径</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>身份与会话</td><td><span class="mono">/api/login</span>、<span class="mono">/api/logout</span>、<span class="mono">/api/me</span>、<span class="mono">/api/change-password</span>、<span class="mono">/api/health</span></td><td>登录、退出、当前用户、首次改密、健康检查</td></tr>
+      <tr><td>业务数据</td><td><span class="mono">/api/state</span>（GET / POST）</td><td>全量读写 + <span class="mono">rev</span> 乐观锁 + 变化域访问校验</td></tr>
+      <tr><td>账号与访问范围</td><td><span class="mono">/api/users</span>、<span class="mono">/api/groups</span>、<span class="mono">/api/permissions</span> 及子路径</td><td>账号、用户组、成员、权限点维护</td></tr>
+      <tr><td>审计</td><td><span class="mono">/api/audit</span>（GET / POST）</td><td>留痕上报与查询导出</td></tr>
+      <tr><td>报表与导出</td><td><span class="mono">/api/report/summary</span>、<span class="mono">/trend</span>、<span class="mono">/patrol</span>、<span class="mono">/device/*</span>、<span class="mono">/compare</span>、<span class="mono">/api/report/pdf</span>、<span class="mono">/api/export/csv</span></td><td>6 个 JSON 统计接口 + PDF / CSV 输出</td></tr>
+      <tr><td>排课</td><td><span class="mono">/api/schedule/preview</span>、<span class="mono">/import</span>、<span class="mono">/days</span>、<span class="mono">/day</span>、<span class="mono">/source</span></td><td>预览、导入、月历 / 单日查询、原始文件</td></tr>
+      <tr><td>备份与维护</td><td><span class="mono">/api/backups</span>、<span class="mono">/api/backup</span>、<span class="mono">/api/backup/restore</span>、<span class="mono">/api/desktop/shortcut</span></td><td>全量 JSON 导出恢复、快捷方式</td></tr>
+    </tbody>
+  </table>
+
+  <h2>5.2 错误码约定</h2>
+  <table class="compact">
+    <thead><tr><th style="width:12%">状态</th><th style="width:30%">典型场景</th><th>客户端处理</th></tr></thead>
+    <tbody>
+      <tr><td><b>400</b></td><td>状态格式不正确、导入文件为空、区间参数越界、有文件解析失败</td><td>展示 <span class="mono">error</span> 文案；导入类附失败清单</td></tr>
+      <tr><td><b>401</b></td><td>未登录或会话过期</td><td>前端清空 token 并提示重新登录</td></tr>
+      <tr><td><b>403</b></td><td>访问范围不足（附 <span class="mono">denied</span> 列表）、口令错误 / 账号停用、服务端拒绝写入</td><td>提示具体原因；不得重试写入</td></tr>
+      <tr><td><b>409</b></td><td><span class="mono">baseRev</span> 与实际 <span class="mono">rev</span> 不一致；排课同日重复导入</td><td>附最新 state 或 <span class="mono">conflicts</span>，刷新后由用户确认</td></tr>
+      <tr><td><b>429</b></td><td>登录失败次数过多</td><td>展示剩余锁定秒数</td></tr>
+    </tbody>
+  </table>
+
+  <h2>5.3 数据表清单</h2>
+  <table class="compact">
+    <thead><tr><th style="width:32%">表</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><span class="mono">state</span> / <span class="mono">state_meta</span></td><td>业务数据单行 JSON、版本号与宽表同步时间戳</td></tr>
+      <tr><td><span class="mono">tickets_mart</span> / <span class="mono">patrols_mart</span> / <span class="mono">devices_mart</span></td><td>报表宽表 + 索引，由 <span class="mono">mart_sync()</span> 增量维护</td></tr>
+      <tr><td><span class="mono">schedule_days</span> / <span class="mono">schedule_rooms</span></td><td>排课日汇总与教室位图；原始 PDF 另存文件系统</td></tr>
+      <tr><td><span class="mono">users</span> / <span class="mono">sessions</span></td><td>账号、口令哈希与 salt、会话 token</td></tr>
+      <tr><td><span class="mono">user_groups</span> / <span class="mono">group_members</span> / <span class="mono">user_permissions</span> / <span class="mono">group_permissions</span></td><td>三层访问范围模型</td></tr>
+      <tr><td><span class="mono">audit_logs</span></td><td>登录、页面访问、业务操作留痕</td></tr>
+    </tbody>
+  </table>
+  <div class="callout teal">
+    <div class="t">数据分布提示</div>
+    <p>仓库内 <span class="mono">data/dhu_ops.db</span> 仅为演示小样本（6 间教室 / 101 条日志），253 间教室的验证数据在 <span class="mono">data/devtest.db</span>；真实业务数据只在客户机，不在仓库。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">06</span>测试与质量</h1>
+  <h2>6.1 测试矩阵</h2>
+  <p><span class="mono">tests/</span> 共 21 个 Python 文件，含回归用例、端到端、冒烟与诊查脚本。以下列出与业务功能直接相关、可稳定复现的部分。</p>
+  <table class="compact">
+    <thead><tr><th style="width:34%">脚本</th><th style="width:14%">规模</th><th>覆盖内容</th></tr></thead>
+    <tbody>
+      <tr><td><span class="mono">test_state_rev.py</span></td><td>15 项</td><td>乐观锁与统一错误响应（含 409 未污染数据）</td></tr>
+      <tr><td><span class="mono">test_state_perm.py</span></td><td>55 项</td><td>服务端访问范围校验回归，临时库 + 临时端口，不碰正式数据</td></tr>
+      <tr><td><span class="mono">test_schedule.py</span></td><td>47 项</td><td>排课表解析 + 预览 / 导入 / 覆盖 / 查询 / 删除接口</td></tr>
+      <tr><td><span class="mono">test_password_policy.py</span></td><td>—</td><td>口令策略与首次改密</td></tr>
+      <tr><td><span class="mono">test_save_atomic.py</span></td><td>—</td><td>保存原子性</td></tr>
+      <tr><td><span class="mono">test_pdf_export.py</span> / <span class="mono">test_report_patrol_link.py</span></td><td>—</td><td>PDF 报表、巡视与报表联动</td></tr>
+      <tr><td><span class="mono">test_daily_import.py</span> / <span class="mono">test_export_format.py</span> / <span class="mono">test_march_import.py</span></td><td>—</td><td>真实日报 / 月度 Excel 导入与导出格式，需外部样本</td></tr>
+      <tr><td><span class="mono">ui_selftest.py</span> / <span class="mono">walkthrough.py</span></td><td>端到端</td><td>Playwright 页面流程；当前有未提交改动仍在对齐前端</td></tr>
+    </tbody>
+  </table>
+
+  <h2>6.2 一键回归</h2>
+  <div class="code"><span class="c"># 临时库 + 临时端口，不触碰 data/dhu_ops.db</span>
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\run_regression.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\run_regression.ps1 -WithUi   <span class="c"># 含端到端</span>
+
+<span class="c"># 单个用例（需使用项目构建环境）</span>
+.build-venv\Scripts\python.exe tests\test_state_perm.py
+.build-venv\Scripts\python.exe tests\test_state_rev.py</div>
+  <p class="note">依赖清单已固化：运行时 <span class="mono">requirements.txt</span>，构建 / 测试 <span class="mono">requirements-dev.txt</span>，版本与 <span class="mono">.build-venv</span> 一致。系统 Python 与项目环境不同，务必使用构建环境解释器。</p>
+
+  <h2>6.3 覆盖缺口</h2>
+  <ul class="tight">
+    <li>3 个日报 / 月度 Excel 用例依赖真实样本文件，缺失时按设计给出提示并退出；<span class="mono">test_schedule.py</span> 依赖本机样例目录，缺失时自动跳过。回归并非完全离线可复现。</li>
+    <li>3 个 Playwright 日期 / 顶栏脚本此前出现过元素选择器与前端不同步的情况；<span class="mono">ui_selftest.py</span> 当前有未提交改动，说明仍在收敛，尚未作为发布门禁。</li>
+    <li>GUI 层面（安装界面、托盘、桌面快捷方式）依赖人工目视验收，自动化未覆盖。</li>
+  </ul>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">07</span>构建、发布与回滚</h1>
+  <h2>7.1 构建入口</h2>
+  <div class="code">powershell -NoProfile -ExecutionPolicy Bypass -File build_release.ps1 -Notes "本次变更说明"
+<span class="c"># 版本号来源为根目录 version.json，末位自动 +1；可用 -Version 显式指定</span>
+<span class="c"># 脚本同步写入 assets/version.json 与 assets/version.js</span></div>
+  <p>构建链路：前端资源压缩 → PyInstaller 依次产出服务端 / 启动器 / 安装程序三个可执行文件 → 归档到 <span class="mono">releases/v&lt;版本&gt;/</span> → 组装一键安装包 zip → 追加 <span class="mono">releases/releases.json</span> 版本记录。</p>
+
+  <h2>7.2 发布产物</h2>
+  <table class="compact">
+    <thead><tr><th style="width:38%">产物</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td><span class="mono">releases/…_v&lt;版本&gt;_一键安装包.zip</span></td><td>对外交付包</td></tr>
+      <tr><td><span class="mono">releases/v&lt;版本&gt;/</span></td><td>三个 exe、<span class="mono">rollback.ps1</span>、<span class="mono">version.json</span></td></tr>
+      <tr><td><span class="mono">releases/releases.json</span></td><td>版本记录，供回滚与追溯</td></tr>
+    </tbody>
+  </table>
+
+  <h2>7.3 回滚</h2>
+  <p>安装目录提供「版本回滚.bat」，按版本号回滚，回滚前自动备份当前版本；代码级回滚优先用 git（<span class="mono">main</span> 分支已建立基线，产物与本机状态由 <span class="mono">.gitignore</span> 排除）。<span class="mono">backups/</span> 手工快照仍留磁盘但不纳入版本控制。</p>
+  <div class="callout warn">
+    <div class="t">发布前自检建议</div>
+    <p>① 确认 git 工作区状态（当前有未提交改动）；② 核对 <span class="mono">version.json</span> 与 README / 文档版本一致；③ 跑一键回归；④ 启动打包后的服务端做接口冒烟；⑤ 目视验收 GUI 安装流程；⑥ 记录本次新增归档体积。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">08</span>现存约束与已知限制</h1>
+  <p class="sec-intro">以下为设计取舍或已在项目文档中登记的边界，不是缺陷；第 9 章的优化建议建立在这些约束之上。</p>
+  <table>
+    <thead><tr><th style="width:24%">约束</th><th>说明与影响</th></tr></thead>
+    <tbody>
+      <tr><td>单行 JSON 全量读写</td><td>业务数据整体存为 <span class="mono">state</span> 单行；数据量极大时 <span class="mono">/api/state</span> 全量读写会成为瓶颈。宽表已做增量同步，但主数据仍是单点。</td></tr>
+      <tr><td>页面级访问控制</td><td>权限点是页面级而非行级，<span class="mono">/api/state</span> GET 仍返回全量业务数据；报表类 GET 已按访问范围校验，但工作台摘要仍随主状态下发。</td></tr>
+      <tr><td>覆盖式备份恢复</td><td>全量 JSON 恢复为整体覆盖，不支持按日志合并；恢复前有二次确认。</td></tr>
+      <tr><td>导入字典约束</td><td>故障类型必须在字典内（含包含匹配）；工程师不在名单会提示但仍按文本导入。</td></tr>
+      <tr><td>统计口径</td><td>报表以「来电时间」归属统计区间，跨月日志按来电月份计。</td></tr>
+      <tr><td>打印与移动端</td><td>打印样式仅隐藏导航与操作区，未做分页优化；移动端为底部导航 + 卡片列表，桌面端提供手机预览窗口。</td></tr>
+      <tr><td>排课覆盖范围</td><td>目前只覆盖一教、二教（160 行：156 间普通教室 + 4 个特殊行）；四教、化工楼、中南楼、机房无数据。只解析「课 / 借 / 考」状态，不含课程名、教师、借用人；每天需上传一个 PDF，不提供自动抓取。</td></tr>
+      <tr><td>归档占用</td><td><span class="mono">releases/</span> 与根目录历史安装包占用较大；虽已由 <span class="mono">.gitignore</span> 排除，但磁盘空间仍被占用。</td></tr>
+    </tbody>
+  </table>
+  <div class="callout teal">
+    <div class="t">已经补齐的部分（避免重复排期）</div>
+    <p>版本控制基线、依赖清单、一键回归、运行日志轮转、WAL 与忙等待、宽表增量同步、报表参数校验、服务端访问范围校验、导入预览、版本回滚——这些在 v1.5.1 至 v1.5.5 已陆续完成，不应再列为待办。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">09</span>优化与改进建议（一）</h1>
+  <p class="lead">按「影响面 × 实施成本」排序。P1 建议纳入下一迭代，均可在不改变架构的前提下完成；每条给出依据与可验证的验收标准。</p>
+
+  <h2>9.1 P1 · 下一迭代（建议优先）</h2>
+  <table>
+    <thead><tr><th style="width:6%">编号</th><th style="width:22%">问题</th><th style="width:26%">依据</th><th style="width:26%">建议</th><th>验收标准</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>P1-01</td>
+        <td><b>文档版本不同步</b></td>
+        <td>README.md 首部仍写「当前版本 v1.5.4」，而 <span class="mono">version.json</span> 已是 v1.5.5（2026-11-21 构建）</td>
+        <td>同步 README 版本行与版本沿革；在 <span class="mono">build_release.ps1</span> 打包前加入「version.json / README / 文档页眉」三方版本一致性检查，不一致则提示</td>
+        <td>构建日志输出三方版本比对结果；不一致时给出明确警告或阻断</td>
+      </tr>
+      <tr>
+        <td>P1-02</td>
+        <td><b>工作区缺少提交基线</b></td>
+        <td><span class="mono">git status</span> 显示 10 个修改 + 1 个新增未提交，含核心后端与报表 / 排课视图</td>
+        <td>把在研改动提交到 feature 分支或补一次基线提交；发布前确认工作区干净（或显式登记豁免清单）</td>
+        <td>打包时可从提交号还原磁盘代码；文档版本号与 git 标签可对应</td>
+      </tr>
+      <tr>
+        <td>P1-03</td>
+        <td><b>乐观锁可被绕过</b></td>
+        <td><span class="mono">server.py: put_state()</span> 仅在 <span class="mono">baseRev</span> 存在时校验，注释明示为向后兼容</td>
+        <td>给出弃用时间表：先记录不带 <span class="mono">baseRev</span> 的写入来源，再对非白名单客户端强制要求；服务端补一条「缺失即拒绝」的开关便于灰度</td>
+        <td>新增回归用例：不带 <span class="mono">baseRev</span> 的写入被拒绝或告警；多端并发写入不互覆盖</td>
+      </tr>
+      <tr>
+        <td>P1-04</td>
+        <td><b>主状态未按访问范围裁剪</b></td>
+        <td>README 已知限制；<span class="mono">/api/state</span> GET 返回全量业务数据</td>
+        <td>按有效访问范围裁剪返回字段，或拆分出工作台专用摘要接口；保留管理员全量</td>
+        <td>低范围账号抓包看不到无关业务域；现有 55 项访问范围回归全绿</td>
+      </tr>
+      <tr>
+        <td>P1-05</td>
+        <td><b>写失败缺少全局拦截</b></td>
+        <td>前端 <span class="mono">handleApiResp()</span> 抛出错误、各视图以一次性 toast 承接；表单与按钮在失败状态下仍可填写点击</td>
+        <td>统一错误中间件 + 常驻状态条；写操作不可用时禁用按钮并说明原因，避免「填完才发现没保存」</td>
+        <td>模拟 403 时写按钮置灰、横幅常驻、恢复后自动解除；补充一条自动化用例</td>
+      </tr>
+      <tr>
+        <td>P1-06</td>
+        <td><b>有效访问范围提示不醒目</b></td>
+        <td>配置弹窗仅一行灰字说明「用户组权限自动叠加」；列表显示的是并集结果，容易误判为单人勾选未生效</td>
+        <td>弹窗内直接列出「用户组额外带入 N 项」并可展开明细；保存后回显最终可访问清单</td>
+        <td>给仅勾 1 项但属于全范围组的账号配置时，界面明确显示叠加来源与最终清单</td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="callout">
+    <div class="t">优先级说明</div>
+    <p>P1-01 / P1-02 几乎零代码风险，却直接决定「这份文档和这个包说的到底是不是同一套代码」，建议最先做；P1-03 / P1-04 涉及数据一致性，改动需配套回归；P1-05 / P1-06 属体验改进，可与前端迭代合并。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">09</span>优化与改进建议（二）</h1>
+  <h2>9.2 P2 · 季度内</h2>
+  <table>
+    <thead><tr><th style="width:7%">编号</th><th style="width:24%">方向</th><th>建议与收益</th></tr></thead>
+    <tbody>
+      <tr><td>P2-01</td><td>主数据拆域 / 增量写入</td><td>在 v1.5.5 宽表增量基础上，评估把 <span class="mono">state</span> 按 <span class="mono">settings / tickets / patrols / assets</span> 拆表或提供按域 PATCH 接口，降低全量读写与 409 冲突概率。</td></tr>
+      <tr><td>P2-02</td><td>备份恢复增量合并</td><td>恢复前生成「将新增 / 将覆盖 / 将删除」预演报告，支持按日志编号合并，避免整体覆盖误伤恢复之后产生的新数据。</td></tr>
+      <tr><td>P2-03</td><td>回归完全离线化</td><td>为 3 个日报 / 月度 Excel 用例与排课样例补齐 <span class="mono">tests/fixtures/</span>，让一键回归在无外部文件、无本机样例目录时也全量执行，而不是跳过。</td></tr>
+      <tr><td>P2-04</td><td>端到端选择器稳定化</td><td>把 Playwright 依赖的元素 id / class 收敛为 <span class="mono">data-testid</span>，减少前端改版导致用例整体失效；把 <span class="mono">ui_selftest.py</span> 纳入发布门禁。</td></tr>
+      <tr><td>P2-05</td><td>排课覆盖与自动化</td><td>扩展至四教、化工楼、中南楼、机房；评估定时抓取或批量导入多日 PDF，减少每天手工上传；如需课程名 / 教师，先确认数据源字段是否可得。</td></tr>
+      <tr><td>P2-06</td><td>打印与统计口径</td><td>补分页样式与页眉页码；报表提供「按来电时间 / 按处理时间」口径切换，避免跨月统计口径单一。</td></tr>
+      <tr><td>P2-07</td><td>归档与磁盘策略</td><td>为 <span class="mono">releases/</span> 与根目录历史安装包制定冷归档规则（保留最近 N 个版本），在磁盘紧张环境下避免历史产物挤占空间。</td></tr>
+    </tbody>
+  </table>
+
+  <h2>9.3 P3 · 长期</h2>
+  <table>
+    <thead><tr><th style="width:7%">编号</th><th style="width:24%">方向</th><th>建议与收益</th></tr></thead>
+    <tbody>
+      <tr><td>P3-01</td><td>自动更新通道</td><td>目前依赖手工安装与「版本回滚.bat」；可增加版本健康检查与增量更新，降低现场升级成本。</td></tr>
+      <tr><td>P3-02</td><td>运行指标与告警</td><td>已有 5MB×3 运行日志，但缺阈值告警；对保存耗时、宽表同步失败、连续 5xx / 403 设阈值并输出日报。</td></tr>
+      <tr><td>P3-03</td><td>流水线化</td><td>把 <span class="mono">tools/run_regression.ps1</span> 接入提交钩子或 CI，输出 HTML 报告与趋势；接口文档生成脚本纳入发布检查。</td></tr>
+      <tr><td>P3-04</td><td>后端模块化</td><td><span class="mono">server.py</span> 承载 44 个路由已较长，可按身份 / 业务 / 报表 / 排课 / 维护拆为 Blueprint，降低单文件改动冲突。</td></tr>
+    </tbody>
+  </table>
+
+  <h2>9.4 建议路线图</h2>
+  <div class="flow">
+    <div class="flow-step"><b>第一步</b>版本对齐 + 提交基线<br>P1-01 / P1-02</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>第二步</b>数据一致性加固<br>P1-03 / P1-04</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>第三步</b>体验与可测性<br>P1-05 / P1-06 / P2-03 / P2-04</div><div class="flow-arrow">→</div>
+    <div class="flow-step"><b>第四步</b>扩展性<br>P2-01 / P2-05 / P3</div>
+  </div>
+  <div class="callout teal">
+    <div class="t">总体判断</div>
+    <p>这套系统已经越过「能不能用」的阶段：功能闭环、有访问控制、有审计、有回归、有回滚。真正值得投入的是<b>把「隐式约定」变成「显式约束」</b>——版本一致性、提交基线、必填的 <span class="mono">baseRev</span>、字段级裁剪、写失败的全局反馈。这几件事都不大，但决定了后续每次改动是安全的还是碰运气。</p>
+  </div>
+</div>
+
+<div class="section page">
+  <h1 class="sec"><span class="no">10</span>附录</h1>
+  <h2>10.1 关键文件地图</h2>
+  <table class="compact">
+    <thead><tr><th style="width:38%">文件</th><th>用途</th></tr></thead>
+    <tbody>
+      <tr><td><span class="mono">server.py</span></td><td>服务入口、全部路由、账号体系、数据契约</td></tr>
+      <tr><td><span class="mono">assets/app.js</span> / <span class="mono">store.js</span></td><td>导航与路由守卫 / 数据层与 API 封装</td></tr>
+      <tr><td><span class="mono">assets/views-*.js</span></td><td>各功能页面视图</td></tr>
+      <tr><td><span class="mono">schedule_parser.py</span> / <span class="mono">report_pdf.py</span></td><td>排课 PDF 解析 / PDF 报表生成</td></tr>
+      <tr><td><span class="mono">build_release.ps1</span> / <span class="mono">rollback.ps1</span></td><td>打包发布 / 版本回滚</td></tr>
+      <tr><td><span class="mono">tools/run_regression.ps1</span></td><td>一键回归（临时库 + 临时端口）</td></tr>
+      <tr><td><span class="mono">docs/_gen_api_md.py</span></td><td>由 AST 静态解析生成接口文档</td></tr>
+      <tr><td><span class="mono">requirements.txt</span> / <span class="mono">requirements-dev.txt</span></td><td>运行时 / 构建测试依赖</td></tr>
+    </tbody>
+  </table>
+
+  <h2>10.2 常用命令</h2>
+  <div class="code"><span class="c"># 开发启动（默认 127.0.0.1:8420）</span>
+.build-venv\Scripts\python.exe server.py
+
+<span class="c"># 一键回归</span>
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\run_regression.ps1 -WithUi
+
+<span class="c"># 重新生成接口文档（静态解析，无建库副作用）</span>
+.build-venv\Scripts\python.exe docs\_gen_api_md.py
+
+<span class="c"># 发布</span>
+powershell -NoProfile -ExecutionPolicy Bypass -File build_release.ps1 -Notes "变更说明"</div>
+
+  <h2>10.3 术语</h2>
+  <table class="compact">
+    <tbody>
+      <tr><th style="width:24%">state / rev</th><td>业务数据单行 JSON 及其版本号，用于乐观锁</td></tr>
+      <tr><th>baseRev</th><td>客户端提交时携带的读取时版本号，不一致返回 409</td></tr>
+      <tr><th>mart 宽表</th><td>为报表查询建立的冗余宽表，由 <span class="mono">mart_sync()</span> 增量维护</td></tr>
+      <tr><th>有效访问范围</th><td>个人权限点与所在用户组权限点的并集，决定菜单与服务端写入校验</td></tr>
+      <tr><th>变化域校验</th><td>按本次提交中发生变化的顶层域判断所需访问范围，避免误伤只改自己模块的用户</td></tr>
+    </tbody>
+  </table>
+
+  <hr>
+  <p class="note center">东华大学多媒体教室运维系统 · 开发功能文档（内部参考）　|　系统版本 v1.5.5　|　文档版本 Doc v1.0　|　分析日期 2026-11-25</p>
+  <p class="note center">本册依据 2026-11-25 对项目目录的只读核查编制，未修改任何业务代码、数据或配置。优化建议为基于现状的判断，实施前请结合实际排期评估。</p>
+</div>
+
+</body>
+</html>

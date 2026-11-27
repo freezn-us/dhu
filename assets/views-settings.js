@@ -1,13 +1,22 @@
-/* 基础配置：教室清单 / 故障类型 / 工程师 / 排班 */
+/* 基础配置：故障类型 / 工程师 / 角色 / 日志阶段 / 巡视 / 排班 / 备份 */
 (function () {
   'use strict';
   var S = window.Store, U = window.UI;
-  var roomKw = '';
-  var activeTab = 'rooms';
+  var activeTab = 'faults';
   var curMonth = S.fmtDate(S.nowLocal()).slice(0, 7);  // '2026-11'
   var schedSelected = '';  // 最近点击的日期（Shift 连选的锚点），如 '2026-11-05'
   var schedSel = [];       // 当前选中的日期集合，1 天=单日编辑，≥2 天=批量编辑
   var faultOpen = {};      // 故障类型两级树：按名称记录展开状态
+  var licSummary = null;   // 授权概要：仅在临近到期（≤7 天）或异常时展示授权 tab
+  var licSummaryLoading = false;
+
+  // 授权信息默认隐藏，只在剩余 ≤7 天、宽限期、过期或异常时自动出现
+  function licTabVisible() {
+    if (!licSummary) return false;
+    var s = licSummary.state;
+    if (s === 'grace' || s === 'expired' || s === 'invalid') return true;
+    return typeof licSummary.days_left === 'number' && licSummary.days_left <= 7;
+  }
 
   function buildings() {
     var arr = [];
@@ -23,16 +32,24 @@
     st.tickets.forEach(function (t) { if (t.assignee) engUsed[t.assignee] = (engUsed[t.assignee] || 0) + 1; });
     if (activeTab === 'backup') setTimeout(loadBackups, 0);
 
+    // 首次进入时拉取授权概要，用于决定是否显示「授权信息」tab
+    if (licSummary === null && !licSummaryLoading) {
+      licSummaryLoading = true;
+      S.licenseStatus().then(function (lst) {
+        licSummary = lst || {}; licSummaryLoading = false; App.render();
+      }).catch(function () { licSummary = {}; licSummaryLoading = false; });
+    }
+    if (!licTabVisible() && activeTab === 'license') activeTab = 'faults';
+
     var tabs = [
-      { k: 'rooms', n: '教室清单', c: st.settings.rooms.length },
       { k: 'faults', n: '故障类型', c: st.settings.faultTypes.length },
       { k: 'engineers', n: '工程师名单', c: st.settings.engineers.filter(function (e) { return e.active !== false; }).length },
       { k: 'roles', n: '角色配置', c: (st.settings.roles || []).length },
       { k: 'stages', n: '日志阶段', c: (st.settings.lessonStages || []).length },
       { k: 'patrol', n: '巡视配置', c: st.settings.patrolItems.length },
-      { k: 'schedule', n: '排班日历', c: Object.keys(st.settings.schedule || {}).length },
-      { k: 'license', n: '授权信息', c: '' }
+      { k: 'schedule', n: '排班日历', c: Object.keys(st.settings.schedule || {}).length }
     ];
+    if (licTabVisible()) tabs.push({ k: 'license', n: '授权信息', c: '' });
     if (S.isAdmin()) tabs.push({ k: 'backup', n: '数据备份', c: '' });
     var tabsHtml = tabs.map(function (t) {
       return '<button class="' + (activeTab === t.k ? 'on' : '') + '" onclick="Views.settings.switchTab(\'' + t.k + '\')">' + S.esc(t.n) + (t.c !== '' ? '<span class="n">' + t.c + '</span>' : '') + '</button>';
@@ -40,24 +57,11 @@
 
     return '' +
       '<div class="page-head"><div><div class="page-title">基础配置</div>' +
-      '<div class="page-sub">维护教室清单、故障类型字典、工程师名单、角色、巡视计划与检查标准、月度排班；配置仅影响后续新建日志，历史日志保留原值</div></div></div>' +
+      '<div class="page-sub">维护故障类型字典、工程师名单、角色、巡视计划与检查标准、月度排班；配置仅影响后续新建日志，历史日志保留原值</div></div></div>' +
 
       '<div class="tabs">' + tabsHtml + '</div>' +
 
-      // Tab 1: 教室清单
-      '<div class="tab-pane" id="tab-rooms" style="display:' + (activeTab === 'rooms' ? 'block' : 'none') + '">' +
-      '<div class="card"><div class="card-head"><h3>' + U.icon('pin') + '教室清单</h3>' +
-      '<span class="more" style="display:flex;gap:6px;align-items:center">' +
-      '<button class="btn btn-ghost btn-sm" onclick="Views.settings.exportRooms()">' + U.icon('download', 14) + '导出 Excel</button>' +
-      '<button class="btn btn-ghost btn-sm" onclick="Views.settings.roomTemplate()">' + U.icon('file', 14) + '下载模板</button>' +
-      '<button class="btn btn-ghost btn-sm" onclick="Views.settings.pickRoomFile()">' + U.icon('upload', 14) + '导入 Excel</button>' +
-      '<button class="btn btn-primary btn-sm" onclick="Views.settings.roomForm()">' + U.icon('plus') + '新增教室</button>' +
-      '<input type="file" id="room-import-file" accept=".xlsx" style="display:none" onchange="Views.settings.roomFile(event)"></span></div>' +
-      '<div class="search" style="margin-bottom:8px">' + U.icon('search') + '<input id="room-kw" placeholder="按编号 / 楼栋筛选" value="' + U.esc(roomKw) + '" oninput="Views.settings.searchRoom(this.value)"></div>' +
-      '<div class="cfg-list" id="room-list">' + roomsHtml() + '</div>' +
-      '<div class="hint">教室按「教学楼 + 区域 + 编号」管理，类型分为普通教室 / 多媒体教室 / 自习室；导入时按「教室编号」查重，相同编号将覆盖原教室信息。</div></div></div>' +
-
-      // Tab 2: 故障类型
+      // Tab 1: 故障类型
       '<div class="tab-pane" id="tab-faults" style="display:' + (activeTab === 'faults' ? 'block' : 'none') + '">' +
       '<div class="card"><div class="card-head"><h3>' + U.icon('tool') + '故障类型 / 故障表现</h3>' +
       '<span class="more" style="display:flex;gap:6px;align-items:center">' +
@@ -509,40 +513,6 @@
     reader.readAsArrayBuffer(file);
   }
 
-  function exportRooms() {
-    var wb = S.buildRoomsWorkbook();
-    if (U.downloadWorkbook('教室清单_' + S.fmtDate(S.nowLocal()) + '.xlsx', wb)) {
-      U.toast('教室清单已导出（含字体、底色与表头样式）', 'ok');
-    }
-  }
-  function roomTemplate() {
-    var wb = S.buildRoomsWorkbook(true);
-    if (U.downloadWorkbook('教室清单导入模板.xlsx', wb)) {
-      U.toast('模板已下载：按表头填写后即可批量导入，相同编号会覆盖原教室', 'ok');
-    }
-  }
-  function pickRoomFile() {
-    var el = document.getElementById('room-import-file');
-    if (el) el.click();
-  }
-  function roomFile(e) {
-    var file = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    readXlsx(file, function (wb) {
-      var p = S.previewRoomImport(wb);
-      if (!p.items.length) { U.toast('未识别到教室数据，请使用「下载模板」中的表头（需包含 教室编号）', 'err'); return; }
-      var msg = '共解析 <b>' + p.total + '</b> 行：新增 <b>' + p.added + '</b> 间，覆盖 <b>' + p.updated + '</b> 间' +
-        (p.skipped ? '，跳过 ' + p.skipped + ' 行（缺少教室编号）' : '') +
-        '。<br>教室编号相同的记录将以本次上传内容为准。';
-      U.confirm('导入教室清单', msg, function () {
-        var r = S.commitRoomImport(p.items);
-        U.toast('已导入教室清单：新增 ' + r.added + ' 间，覆盖 ' + r.updated + ' 间', 'ok');
-        App.render();
-      }, '确认导入');
-    });
-  }
-
   function scheduleTitle() {
     return parseInt(curMonth.slice(0, 4), 10) + '年' + parseInt(curMonth.slice(5, 7), 10) + '月';
   }
@@ -826,82 +796,7 @@
     } catch (e) { U.toast(e.message, 'err'); }
   }
 
-  // ===== 教室 / 故障 / 工程师（原有函数） =====
-  function roomsHtml() {
-    var st = S.getState();
-    var list = st.settings.rooms.filter(function (r) {
-      if (!roomKw) return true;
-      var k = roomKw.toLowerCase();
-      return (r.no + ' ' + r.building + ' ' + (r.zone || '') + ' ' + (r.roomType || '')).toLowerCase().indexOf(k) >= 0;
-    }).slice(0, 120);
-    if (!list.length) return '<div style="padding:20px;text-align:center;color:#b9bec7;font-size:12px">没有匹配的教室</div>';
-    return list.map(function (r) {
-      return '<div class="cfg-row"><b>' + U.esc(r.no) + '</b><span class="meta">' + U.esc(r.building) +
-        (r.zone ? ' · ' + U.esc(r.zone) : '') +
-        (r.roomType ? ' · ' + U.esc(r.roomType) : '') +
-        (r.capacity ? ' · ' + r.capacity + ' 座' : '') + '</span>' +
-        (r.active === false ? '<span class="tag" style="background:#f4f5f7;color:#8f959e">停用</span>' : '') +
-        '<div class="acts"><button title="编辑" onclick="Views.settings.roomForm(\'' + U.esc(r.no) + '\')">' + U.icon('edit', 14) + '</button>' +
-        '<button title="' + (r.active === false ? '启用' : '停用') + '" onclick="Views.settings.toggleRoom(\'' + U.esc(r.no) + '\')">' + U.icon(r.active === false ? 'check' : 'close', 14) + '</button>' +
-        '<button title="删除" onclick="Views.settings.removeRoom(\'' + U.esc(r.no) + '\')">' + U.icon('trash', 14) + '</button></div></div>';
-    }).join('') + (st.settings.rooms.length > 120 && !roomKw ? '<div class="hint" style="padding:8px">仅显示前 120 间，可用搜索定位</div>' : '');
-  }
-
-  function searchRoom(v) {
-    roomKw = v;
-    document.getElementById('room-list').innerHTML = roomsHtml();
-  }
-
-  var BUILDING_OPTS = ['一教', '二教', '三教', '四教', '化工楼', '中南楼', '机房', '其他'];
-
-  function roomForm(no) {
-    var r = no ? S.getState().settings.rooms.filter(function (x) { return x.no === no; })[0] : null;
-    if (no && !r) return;
-    var bOpts = BUILDING_OPTS.map(function (b) {
-      return '<option value="' + b + '"' + (r && r.building === b ? ' selected' : '') + '>' + b + '</option>';
-    }).join('');
-    var zOpts = S.ROOM_ZONES.map(function (z) {
-      return '<option value="' + z + '"' + (r && r.zone === z ? ' selected' : '') + '>' + z + '</option>';
-    }).join('');
-    var tOpts = S.ROOM_TYPES.map(function (t) {
-      return '<option value="' + t + '"' + ((r ? r.roomType : '多媒体教室') === t ? ' selected' : '') + '>' + t + '</option>';
-    }).join('');
-    U.modal((r ? '编辑教室 ' + r.no : '新增教室'),
-      '<div class="row-2"><div class="field"><label>教学楼<span class="req">*</span></label><select class="input" id="r-building">' + bOpts + '</select></div>' +
-      '<div class="field"><label>教室区域<span class="req">*</span></label><select class="input" id="r-zone">' + zOpts + '</select></div></div>' +
-      '<div class="row-2"><div class="field"><label>教室编号<span class="req">*</span></label><input class="input" id="r-no" value="' + (r ? U.esc(r.no) : '') + '" placeholder="如 2311"></div>' +
-      '<div class="field"><label>教室类型<span class="req">*</span></label><select class="input" id="r-type">' + tOpts + '</select></div></div>' +
-      '<div class="field"><label>容量（座位数）</label><input class="input" id="r-cap" type="number" min="0" value="' + (r && r.capacity ? r.capacity : '') + '" placeholder="如 60"></div>' +
-      '<div class="hint">历史日志保留原值；停用教室不在状态墙显示。</div>',
-      '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
-      '<button class="btn btn-primary" onclick="Views.settings.saveRoom(' + (r ? '\'' + U.esc(no) + '\'' : 'null') + ')">保存</button>');
-  }
-  function saveRoom(no) {
-    try {
-      var patch = {
-        no: document.getElementById('r-no').value.trim(),
-        building: document.getElementById('r-building').value,
-        zone: document.getElementById('r-zone').value,
-        roomType: document.getElementById('r-type').value
-      };
-      var cap = document.getElementById('r-cap').value;
-      patch.capacity = cap === '' ? null : parseInt(cap, 10);
-      if (no) S.updateRoom(no, patch);
-      else S.addRoom(patch);
-      U.closeModal(); U.toast('已保存教室 ' + patch.no, 'ok'); App.render();
-    } catch (e) { U.toast(e.message, 'err'); }
-  }
-  function toggleRoom(no) {
-    var r = S.getState().settings.rooms.filter(function (x) { return x.no === no; })[0];
-    S.updateRoom(no, { active: r.active === false });
-    App.render();
-  }
-  function removeRoom(no) {
-    U.confirm('删除教室', '确定删除教室 <b>' + U.esc(no) + '</b>？历史日志不受影响。', function () {
-      S.removeRoom(no); U.toast('已删除', 'ok'); App.render();
-    }, '删除', true);
-  }
-
+  // ===== 故障 / 工程师 =====
   function faultAt(fi) { return S.getState().settings.faultTypes[fi] || null; }
   function addFault() {
     var v = document.getElementById('fault-add').value.trim();
@@ -1062,8 +957,7 @@
     schedUnsel: schedUnsel, schedSelReset: schedSelReset, schedApplyMulti: schedApplyMulti, schedClearMulti: schedClearMulti,
     schedToggle: schedToggle, schedRemove: schedRemove, schedClear: schedClear,
     schedCopyPrev: schedCopyPrev, batchOpen: batchOpen, batchSet: batchSet, batchSave: batchSave,
-    searchRoom: searchRoom, roomForm: roomForm, saveRoom: saveRoom,
-    toggleRoom: toggleRoom, removeRoom: removeRoom, addFault: addFault, removeFault: removeFault,
+    addFault: addFault, removeFault: removeFault,
     toggleFault: toggleFault, faultForm: faultForm, saveFaultForm: saveFaultForm,
     addSym: addSym, symptomForm: symptomForm, saveSymptomForm: saveSymptomForm, removeSym: removeSym,
     exportFaults: exportFaults, faultTemplate: faultTemplate, pickFaultFile: pickFaultFile, faultFile: faultFile,
@@ -1071,7 +965,6 @@
     engineerForm: engineerForm, saveEngineer: saveEngineer, toggleEngineer: toggleEngineer, removeEngineer: removeEngineer,
     savePatrolConfig: savePatrolConfig, addPatrolItem: addPatrolItem, removePatrolItem: removePatrolItem,
     addStage: addStage, renameStage: renameStage, removeStage: removeStage, setDefaultStage: setDefaultStage,
-    exportRooms: exportRooms, roomTemplate: roomTemplate, pickRoomFile: pickRoomFile, roomFile: roomFile,
     exportSchedule: exportSchedule, scheduleTemplate: scheduleTemplate, pickScheduleFile: pickScheduleFile, scheduleFile: scheduleFile,
     doBackup: doBackup, pickRestoreFile: pickRestoreFile, restoreFile: restoreFile, loadBackups: loadBackups
   };

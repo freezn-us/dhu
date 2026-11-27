@@ -6,14 +6,22 @@
   var period = 'month';
   var from = U.monthStart(), to = U.todayStr();
   var stage = '';
-  var _apiCache = null;          // 最近一次 API 数据缓存，render() 用
-  var _loading = false;
+  var _apiCache = null;          // 最近一次工单 API 数据缓存，render() 用
+  var _loading = false, _mainSeq = 0;
+  var _scheduleCache = null, _scheduleLoading = false, _scheduleSeq = 0;
+
+  function _invalidateMain() {
+    _apiCache = null; _mainSeq++; _loading = false;
+  }
+  function _invalidateSchedule() {
+    _scheduleCache = null; _scheduleSeq++; _scheduleLoading = false;
+  }
 
   function stageText() {
     if (!stage) return '全部阶段';
     return stage === '__none__' ? '未标注' : stage;
   }
-  function setStage(v) { stage = v || ''; _apiCache = null; App.render(); }
+  function setStage(v) { stage = v || ''; _invalidateMain(); App.render(); }
 
   function applyPeriod(p) {
     period = p;
@@ -26,13 +34,13 @@
     else if (p === '30') { from = U.daysAgoStr(29); to = U.todayStr(); }
     else if (p === '7') { from = U.daysAgoStr(6); to = U.todayStr(); }
     else if (p === 'today') { from = U.todayStr(); to = U.todayStr(); }
-    _apiCache = null; App.render();
+    _invalidateMain(); _invalidateSchedule(); App.render();
   }
   function setDate(k, v) {
     period = 'custom';
     if (k === 'from') from = v; else to = v;
     if (from && to && from > to) { var t = from; from = to; to = t; }
-    _apiCache = null; App.render();
+    _invalidateMain(); _invalidateSchedule(); App.render();
   }
 
   function spanDays(a, b) {
@@ -54,44 +62,78 @@
   }
 
   function loadAllApi() {
-    if (_loading) return;
-    _loading = true;
-    var base = '/api/report';
-    var qs = 'from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) +
-      (stage ? '&stage=' + encodeURIComponent(stage) : '');
-    var devicePromise = _fetchJson(base + '/device/summary');
-    var patrolPromise = _fetchJson(base + '/patrol?' + qs);
-    var summaryPromise = _fetchJson(base + '/summary?' + qs);
-    var trendPromise = _fetchJson(base + '/trend?' + qs + '&group=day');
-    Promise.all([summaryPromise, trendPromise, patrolPromise, devicePromise])
-      .then(function (results) {
+    if (!_apiCache && !_loading) {
+      _loading = true;
+      var seq = ++_mainSeq;
+      var reqFrom = from, reqTo = to, reqStage = stage;
+      var base = '/api/report';
+      var qs = 'from=' + encodeURIComponent(reqFrom) + '&to=' + encodeURIComponent(reqTo) +
+        (reqStage ? '&stage=' + encodeURIComponent(reqStage) : '');
+      Promise.all([
+        _fetchJson(base + '/summary?' + qs),
+        _fetchJson(base + '/trend?' + qs + '&group=day'),
+        _fetchJson(base + '/patrol?' + qs),
+        _fetchJson(base + '/device/summary')
+      ]).then(function (results) {
+        if (seq !== _mainSeq) return;
         _apiCache = {
           summary: results[0], trend: results[1], patrol: results[2], device: results[3],
-          at: Date.now(),
-          from: from, to: to, stage: stage
+          at: Date.now(), from: reqFrom, to: reqTo, stage: reqStage
         };
         _loading = false;
         App.render();
-      })
-      .catch(function (err) {
+      }).catch(function (err) {
+        if (seq !== _mainSeq) return;
         console.warn('report api fail (fallback to client)', err);
-        _apiCache = null;
+        _apiCache = { failed: true, from: reqFrom, to: reqTo, stage: reqStage };
         _loading = false;
-        App.render();   // render 会 fallback 到 Store.stats()
+        App.render();
       });
+    }
+    if (!_scheduleCache && !_scheduleLoading) loadSchedule();
+  }
+
+  function loadSchedule() {
+    _scheduleLoading = true;
+    var seq = ++_scheduleSeq, reqFrom = from, reqTo = to;
+    var qs = 'from=' + encodeURIComponent(reqFrom) + '&to=' + encodeURIComponent(reqTo);
+    return _fetchJson('/api/schedule/days?' + qs).then(function (data) {
+      if (seq !== _scheduleSeq) return;
+      _scheduleCache = { data: data, from: reqFrom, to: reqTo };
+      _scheduleLoading = false;
+      App.render();
+    }).catch(function (err) {
+      if (seq !== _scheduleSeq) return;
+      console.warn('schedule report api fail', err);
+      _scheduleCache = { error: err.message || String(err), from: reqFrom, to: reqTo };
+      _scheduleLoading = false;
+      App.render();
+    });
+  }
+
+  function gotoNearestSchedule() {
+    var x = _scheduleCache && _scheduleCache.data && _scheduleCache.data.summary;
+    var key = x && x.nearest_imported_date;
+    var d = key ? S.parseDT(key) : null;
+    if (!d) return;
+    period = 'custom';
+    from = S.dateKey(new Date(d.getFullYear(), d.getMonth(), 1));
+    to = S.dateKey(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+    _invalidateMain();
+    _invalidateSchedule();
+    App.render();
   }
 
   // 兼容旧客户端计算（API 失败时 fallback）
   function _clientStats() { return S.stats(from, to, stage); }
 
   function render() {
-    if (!_apiCache) {
-      // 还没拿到 API 数据：先返回一个 loading 骨架，afterRender 会触发 fetch
+    if (!_apiCache || _apiCache.failed) {
+      // 工单接口失败时仍保留本地报表，排课区块独立显示自己的状态。
       var s = _clientStats();
-      return _renderInner(s, /*api*/ null, /*loading*/ true);
+      return _renderInner(s, /*api*/ null, /*loading*/ !_apiCache);
     }
     var api = _apiCache;
-    // 用 API summary 做主体，但需要和前端 stats 合并一些辅助信息（如 typeList 的颜色）
     var s = _mergeStats(api.summary);
     return _renderInner(s, api, /*loading*/ false);
   }
@@ -110,7 +152,63 @@
   }
 
   function renderAfter() {
-    if (!_apiCache) loadAllApi();
+    loadAllApi();
+  }
+
+  function _scheduleNum(n) {
+    return Number(n || 0).toLocaleString('zh-CN');
+  }
+  function _scheduleKpi(label, value, sub, cls) {
+    return '<div class="kpi ' + (cls || '') + '"><div class="lab">' + label + '</div><div class="val">' + value + '</div><div class="sub">' + (sub || '') + '</div></div>';
+  }
+  function _renderScheduleBlock(cache) {
+    try {
+      return _renderScheduleBlockContent(cache);
+    } catch (e) {
+      console.warn('schedule block render failed', e);
+      var msg = e && e.message ? e.message : String(e);
+      return '<div class="card" id="report-schedule" style="margin-bottom:16px"><div class="card-head"><h3>' + U.icon('calendar') + '排课使用统计</h3></div><div class="empty">排课统计渲染异常：' + U.esc(msg) + '；工单报表不受影响。<br><button class="btn btn-ghost" style="margin-top:8px" onclick="Views.reports.retrySchedule()">重新加载排课</button></div></div>';
+    }
+  }
+  function _renderScheduleBlockContent(cache) {
+    var head = '<div class="card-head"><h3>' + U.icon('calendar') + '排课使用统计</h3>' +
+      (cache && cache.data ? '<span class="more">已导入 <b>' + (cache.data.summary.imported_days || 0) + '</b> / 所选 ' + (cache.data.summary.selected_days || 0) + ' 天</span>' : '') + '</div>';
+    var body;
+    if (!cache) {
+      body = '<div class="empty">正在加载排课数据...</div>';
+    } else if (cache.error) {
+      body = '<div class="empty">排课数据加载失败：' + U.esc(cache.error) + '；工单报表不受影响。<br><button class="btn btn-ghost" style="margin-top:8px" onclick="Views.reports.retrySchedule()">重新加载排课</button></div>';
+    } else {
+      var x = cache.data.summary || {};
+      if (!x.imported_days) {
+        var coverage = (x.first_imported_date || '') + (x.last_imported_date ? ' ~ ' + x.last_imported_date : '');
+        var nearestBtn = x.nearest_imported_date
+          ? '<button class="btn btn-primary" style="margin-top:8px" onclick="Views.reports.gotoNearestSchedule()">切换到最近已导入排课</button> '
+          : '';
+        body = x.total_imported_days
+          ? '<div class="empty">所选日期暂无已导入排课数据。系统已导入 <b>' + (x.total_imported_days || 0) + '</b> 天，范围：' + U.esc(coverage) + '。<br>' +
+            nearestBtn + '<button class="btn btn-ghost" style="margin-top:8px" onclick="App.go(\'schedule\')">查看排课查询</button></div>'
+          : '<div class="empty">系统中还没有导入排课数据。请先在「排课查询」中上传排课表 PDF。<br><button class="btn btn-primary" style="margin-top:8px" onclick="App.go(\'schedule\')">前往排课查询</button></div>';
+      } else {
+        var rate = x.usage_rate == null ? '—' : Number(x.usage_rate).toFixed(1) + '%';
+        var duration = function (label, value, cls) {
+          return _scheduleKpi(label, _scheduleNum(value) + '<small> 分钟</small>', '折合 ' + (Math.round((value || 0) / 6) / 10) + ' 小时', cls);
+        };
+        body = '<div class="kpis">' +
+          _scheduleKpi('可用教室', _scheduleNum(x.available_rooms) + '<small> 间</small>', '已导入排课表中的普通教室并集') +
+          _scheduleKpi('使用教室', _scheduleNum(x.used_rooms) + '<small> 间</small>', '至少有课 / 借 / 考的普通教室', 'green') +
+          _scheduleKpi('使用率', rate, '按教室数覆盖率，不是时段利用率', 'cyan') +
+          _scheduleKpi('上课节数', _scheduleNum(x.class_count) + '<small> 节</small>', '连续 2 个时段计 2 节', 'purple') +
+          _scheduleKpi('借用节数', _scheduleNum(x.borrow_count) + '<small> 节</small>', '按普通教室逐时段累计', 'orange') +
+          (x.exam_count ? _scheduleKpi('考试节数', _scheduleNum(x.exam_count) + '<small> 节</small>', '考试计入使用教室和总时长') : '') +
+          '</div><div class="kpis" style="margin-bottom:0">' +
+          duration('使用总时长', x.total_minutes) + duration('上课时长', x.class_minutes, 'purple') +
+          duration('借用时长', x.borrow_minutes, 'orange') +
+          (x.exam_minutes ? duration('考试时长', x.exam_minutes) : '') + '</div>' +
+          '<div class="chart-tip">仅统计普通教室；多教室并行使用分别累计。未导入日期不参与计算；本区块只响应日期筛选，不随工单阶段筛选变化。</div>';
+      }
+    }
+    return '<div class="card" id="report-schedule" style="margin-bottom:16px">' + head + body + '</div>';
   }
 
   function _renderInner(s, api, loading) {
@@ -179,6 +277,9 @@
       '<div class="kpi purple"><div class="lab">平均处理时长</div><div class="val">' + (s.avgHandle == null ? '—' : s.avgHandle) + '<small> 分</small></div><div class="sub">到场→处理完成</div></div>' +
       '<div class="kpi cyan"><div class="lab">平均满意度</div><div class="val">' + (s.satisfaction == null ? '—' : s.satisfaction.toFixed(1)) + '<small> / 5</small></div><div class="sub">紧急工单 ' + s.urgent + ' 条</div></div>' +
       '</div>' +
+
+      // ========== 排课使用（与工单阶段筛选无关） ==========
+      _renderScheduleBlock(_scheduleCache) +
 
       // ========== 趋势 + 故障 TOP ==========
       '<div class="grid grid-2" style="margin-bottom:16px">' +
@@ -327,6 +428,36 @@
 
   function reportRangeText() { return (from || '') + ' 至 ' + (to || '') + (stage ? '（阶段：' + stageText() + '）' : ''); }
 
+  function _scheduleSheetRows() {
+    var rows = [
+      ['排课统计', '仅统计普通教室；日期起止均包含；未导入日期不参与指标计算'],
+      ['使用率口径', '使用教室数 / 可用教室数，为教室覆盖率，不是时段利用率'],
+      ['时长口径', '按排课表实际时段分钟逐教室累计，多教室并行使用分别累计'],
+      []
+    ];
+    if (!_scheduleCache || !_scheduleCache.data) {
+      rows.push(['状态', _scheduleCache && _scheduleCache.error ? '加载失败：' + _scheduleCache.error : '排课数据尚未加载，请稍后重试']);
+      return { name: '排课统计', rows: rows, widths: [22, 24, 16, 16, 14, 14, 14, 18, 18, 18, 18] };
+    }
+    var data = _scheduleCache.data, x = data.summary || {};
+    rows.push(['指标', '数值'],
+      ['已导入天数', x.imported_days || 0], ['所选天数', x.selected_days || 0],
+      ['可用教室（间）', x.available_rooms || 0], ['使用教室（间）', x.used_rooms || 0],
+      ['使用率', x.usage_rate == null ? '—' : Number(x.usage_rate).toFixed(1) + '%'],
+      ['上课节数', x.class_count || 0], ['借用节数', x.borrow_count || 0], ['考试节数', x.exam_count || 0],
+      ['使用总时长（分钟）', x.total_minutes || 0], ['上课时长（分钟）', x.class_minutes || 0],
+      ['借用时长（分钟）', x.borrow_minutes || 0], ['考试时长（分钟）', x.exam_minutes || 0],
+      [], ['日期', '可用教室', '使用教室', '使用率', '上课节数', '借用节数', '考试节数',
+        '使用总时长（分钟）', '上课时长（分钟）', '借用时长（分钟）', '考试时长（分钟）']);
+    (data.days || []).forEach(function (d) {
+      rows.push([d.date, d.available_rooms || 0, d.used_rooms || 0,
+        d.usage_rate == null ? '—' : Number(d.usage_rate).toFixed(1) + '%',
+        d.class_count || 0, d.borrow_count || 0, d.exam_count || 0,
+        d.total_minutes || 0, d.class_minutes || 0, d.borrow_minutes || 0, d.exam_minutes || 0]);
+    });
+    return { name: '排课统计', rows: rows, widths: [22, 24, 16, 16, 14, 14, 14, 18, 18, 18, 18] };
+  }
+
   function exportRowsForExcel() {
     var s = _clientStats();  // 导出明细必须要前端完整数据
     var info = [
@@ -351,13 +482,14 @@
       { name: '楼栋分布', rows: [['楼栋', '日志数']].concat(s.buildingList.map(function (t) { return [t.name, t.count]; })), widths: [24, 12] },
       { name: '教室TOP', rows: [['教室', '日志数']].concat(s.roomList.map(function (t) { return [t.name, t.count]; })), widths: [16, 12] },
       { name: '工程师工作量', rows: [['工程师', '处理', '已处理', '已记录', '平均处理（分）', '满意度']].concat(s.engineers.map(function (e) { return [e.name, e.total, e.resolved, e.closed, e.handleAvg == null ? '—' : e.handleAvg, e.sat == null ? '—' : e.sat.toFixed(1)]; })), widths: [14, 10, 10, 10, 18, 10] },
+      _scheduleSheetRows(),
       { name: '日志明细', rows: S.exportRows(s.list), widths: [22, 18, 12, 14, 10, 10, 14, 16, 40, 10, 10, 10, 12, 18, 18, 18, 36, 16, 10, 18, 12, 10, 18, 24, 10] }
     ];
   }
 
   function exportXLSX() {
     var ok = U.downloadXLSX('运维报表_' + from + '_' + to + '.xlsx', exportRowsForExcel());
-    U.toast(ok ? 'Excel 已导出（含汇总 / 故障类型 / 楼栋 / 工程师 / 明细 6 个工作表）' : '未加载 Excel 库，已改为导出 CSV', ok ? 'ok' : 'err');
+    U.toast(ok ? 'Excel 已导出（含排课统计，共 7 个工作表）' : '未加载 Excel 库，已改为导出 CSV', ok ? 'ok' : 'err');
   }
   function exportCSV() {
     var s = _clientStats();
@@ -420,7 +552,8 @@
       rooms: s.roomList || [],
       statuses: s.statusList || [],
       trend: s.trend || [],
-      engineers: s.engineers || []
+      engineers: s.engineers || [],
+      schedule: (_scheduleCache && _scheduleCache.data && _scheduleCache.data.summary) || null
     };
     U.toast('正在生成 PDF 报告，请稍候...', 'ok');
     S.apiPostBlob('report/pdf', payload).then(function (blob) {
@@ -521,6 +654,20 @@
       '<tr><td>SLA 达标率</td><td>' + (s.slaRate == null ? '—' : s.slaRate + '%') + '</td>' +
       '<td>平均满意度</td><td>' + (s.satisfaction == null ? '—' : s.satisfaction.toFixed(2)) + ' / 5</td></tr>';
 
+    var schedule = _scheduleCache && _scheduleCache.data && _scheduleCache.data.summary;
+    var scheduleHtml = '';
+    if (schedule) {
+      var scRate = schedule.usage_rate == null ? '—' : Number(schedule.usage_rate).toFixed(1) + '%';
+      scheduleHtml = '<div class="sec"><h2>六、排课使用统计</h2>' +
+        '<div class="meta">已导入 ' + (schedule.imported_days || 0) + ' / 所选 ' + (schedule.selected_days || 0) + ' 天；仅统计普通教室，不随工单阶段筛选变化。</div>' +
+        (schedule.imported_days ? '<table><thead><tr><th>指标</th><th>数值</th><th>指标</th><th>数值</th></tr></thead><tbody>' +
+          '<tr><td>可用教室</td><td>' + (schedule.available_rooms || 0) + ' 间</td><td>使用教室</td><td>' + (schedule.used_rooms || 0) + ' 间</td></tr>' +
+          '<tr><td>使用率（教室覆盖）</td><td>' + scRate + '</td><td>上课 / 借用 / 考试</td><td>' + (schedule.class_count || 0) + ' / ' + (schedule.borrow_count || 0) + ' / ' + (schedule.exam_count || 0) + ' 节</td></tr>' +
+          '<tr><td>使用总时长</td><td>' + (schedule.total_minutes || 0) + ' 分钟</td><td>上课时长</td><td>' + (schedule.class_minutes || 0) + ' 分钟</td></tr>' +
+          '<tr><td>借用时长</td><td>' + (schedule.borrow_minutes || 0) + ' 分钟</td><td>考试时长</td><td>' + (schedule.exam_minutes || 0) + ' 分钟</td></tr></tbody></table>' +
+          '<div class="chart-tip">使用率不是时段利用率；连续 2 个时段计 2 节；多教室并行使用分别累计。</div>' : '<div class="empty">所选日期暂无已导入排课数据</div>') + '</div>';
+    }
+
     return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<title>东华大学松江校区多媒体教室运维统计报告 · ' + S.esc(tx) + '</title>' +
       '<style>' +
@@ -581,6 +728,8 @@
 
       '<div class="sec"><h2>五、工程师工作量</h2><table><thead><tr><th>工程师</th><th>处理</th><th>已处理</th><th>已记录</th><th>平均处理（分）</th><th>满意度</th></tr></thead><tbody>' + engHtml + '</tbody></table></div>' +
 
+      scheduleHtml +
+
       '<div class="footer">本报告由东华大学多媒体教室运维系统自动生成 · ' + S.esc(now) + ' · 数据仅供运维管理参考</div>' +
       '</body></html>';
   }
@@ -592,6 +741,8 @@
     applyPeriod: applyPeriod, setDate: setDate, setStage: setStage,
     exportXLSX: exportXLSX, exportCSV: exportCSV, exportPDF: exportPDF,
     buildAnalysis: buildAnalysis, renderPdfReport: renderPdfReport,
-    _invalidateCache: function () { _apiCache = null; }
+    retrySchedule: function () { _invalidateSchedule(); App.render(); },
+    gotoNearestSchedule: gotoNearestSchedule,
+    _invalidateCache: function () { _invalidateMain(); _invalidateSchedule(); }
   };
 })();

@@ -17,28 +17,56 @@
     };
   }
 
+  var BUILDING_ORDER = ['一教', '二教', '三教', '四教', '化工楼', '中南楼', '机房', '其他'];
+
   function wallHtml() {
     var st = S.getState();
-    var rooms = st.settings.rooms.filter(function (r) { return r.active !== false; });
     var open = {};
     st.tickets.forEach(function (t) {
       if (['new', 'assigned', 'processing', 'waiting'].indexOf(t.status) < 0) return;
       open[t.room] = open[t.room] || [];
       open[t.room].push(t);
     });
-    var cells = rooms.map(function (r) {
-      var ts = open[r.no] || [];
-      var cls = 'ok';
-      if (ts.some(function (t) { return t.status === 'new'; })) cls = 'fault';
-      else if (ts.length) cls = 'doing';
-      var tip = r.no + ' · ' + (cls === 'ok' ? '正常' : cls === 'fault' ? '报修待填报' : '处理中') + (ts.length ? '（' + ts.length + ' 条）' : '');
-      return '<div class="cell ' + cls + '" title="' + U.esc(tip) + '" onclick="Views.dashboard.roomClick(\'' + U.esc(r.no) + '\')"></div>';
+    var rooms = st.settings.rooms.filter(function (r) { return r.active !== false; })
+      .slice()
+      .sort(function (a, b) {
+        return String(a.no).localeCompare(String(b.no), 'zh-Hans-CN', { numeric: true });
+      });
+    var groups = {};
+    rooms.forEach(function (r) {
+      var b = r.building || '未分组';
+      (groups[b] = groups[b] || []).push(r);
+    });
+    var names = Object.keys(groups).sort(function (a, b) {
+      var ia = BUILDING_ORDER.indexOf(a);
+      var ib = BUILDING_ORDER.indexOf(b);
+      if (ia < 0) ia = BUILDING_ORDER.length;
+      if (ib < 0) ib = BUILDING_ORDER.length;
+      if (ia !== ib) return ia - ib;
+      return a.localeCompare(b, 'zh-Hans-CN');
+    });
+    var body = names.map(function (b) {
+      var list = groups[b];
+      var abn = list.filter(function (r) { return (open[r.no] || []).length; }).length;
+      var cells = list.map(function (r) {
+        var ts = open[r.no] || [];
+        var cls = 'ok';
+        if (ts.some(function (t) { return t.status === 'new'; })) cls = 'fault';
+        else if (ts.length) cls = 'doing';
+        var tip = r.no + ' · ' + (cls === 'ok' ? '正常' : cls === 'fault' ? '报修待填报' : '处理中') + (ts.length ? '（' + ts.length + ' 条）' : '');
+        return '<div class="cell ' + cls + '" title="' + U.esc(tip) + '" onclick="Views.dashboard.roomClick(\'' + U.esc(r.no) + '\')"></div>';
+      }).join('');
+      return '<div style="margin-bottom:12px">' +
+        '<div style="display:flex;align-items:center;gap:6px;font-size:12px;color:#4e5969;margin-bottom:6px">' +
+        '<b>' + U.esc(b) + '</b><span style="color:#b9bec7">共 ' + list.length + ' 间 · 异常 ' + abn + '</span></div>' +
+        '<div class="wall">' + cells + '</div></div>';
     }).join('');
-    var normal = rooms.length - Object.keys(open).length;
+    var normal = rooms.filter(function (r) { return !(open[r.no] || []).length; }).length;
+    var doing = rooms.length - normal;
     var faults = st.tickets.filter(function (t) { return t.status === 'new'; }).length;
-    return '<div class="wall">' + cells + '</div>' +
+    return (body || '<div class="empty-mini">暂无启用的教室</div>') +
       '<div class="legend"><span><i style="background:#e6f7d9"></i>正常 ' + normal + '</span>' +
-      '<span><i style="background:#ffe1b3"></i>处理中 ' + Object.keys(open).length + '</span>' +
+      '<span><i style="background:#ffe1b3"></i>处理中 ' + doing + '</span>' +
       '<span><i style="background:#ffc9c7"></i>报修待填报 ' + faults + '</span>' +
       '<span style="margin-left:auto;color:#b9bec7">共 ' + rooms.length + ' 间 · 点击查看</span></div>';
   }
@@ -69,7 +97,7 @@
       '</div>' +
 
       '<div class="grid grid-2" style="margin-bottom:16px">' +
-      '<div class="card"><div class="card-head"><h3>' + U.icon('grid') + '全校教室状态墙</h3><span class="more" onclick="App.go(\'settings\')">教室清单 ›</span></div>' + wallHtml() + '</div>' +
+      '<div class="card"><div class="card-head"><h3>' + U.icon('grid') + '全校教室状态墙</h3><span class="more" onclick="App.go(\'assets\')">教室档案 ›</span></div>' + wallHtml() + '</div>' +
       '<div class="card"><div class="card-head"><h3>' + U.icon('chart') + '近 14 天日志趋势</h3><span class="more" onclick="App.go(\'reports\')">报表分析 ›</span></div><div class="trend-wrap">' +
       U.lineChart(series.map(function (x) { return { label: x.label, value: x.count }; }), { width: 560, height: 180 }) + '</div>' +
       '<div class="chart-tip">近 14 天共 ' + series.reduce(function (a, b) { return a + b.count; }, 0) + ' 条；平均 ' + (Math.round(series.reduce(function (a, b) { return a + b.count; }, 0) / 14 * 10) / 10) + ' 条/天</div></div>' +

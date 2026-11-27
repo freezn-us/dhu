@@ -105,7 +105,7 @@
       : '';
     return '' +
       '<div class="page-head"><div><div class="page-title">排课查询</div>' +
-      '<div class="page-sub">一教 / 二教 · 按天查看教室上课与借用占用（45 分钟/节）</div></div>' +
+      '<div class="page-sub">一教 / 二教 · 按天查看教室上课与借用占用（按实际时段统计）</div></div>' +
       '<div class="head-actions">' + up + '</div></div>' +
       '<div class="sc-main">' +
       '  <div class="card sc-cal-card">' +
@@ -156,22 +156,18 @@
     st.loading = true;
     S.scheduleDays(from, to).then(function (d) {
       st.days = {};
+      var x = d.summary || {};
+      st.coverage = x;
       st.monthTotals = {
-        total: 0, 'class': 0, borrow: 0, exam: 0,
-        classCount: 0, borrowCount: 0, examCount: 0,
-        usedRooms: 0, availableRooms: 0
+        total: x.total_minutes || 0, 'class': x.class_minutes || 0,
+        borrow: x.borrow_minutes || 0, exam: x.exam_minutes || 0,
+        classCount: x.class_count || 0, borrowCount: x.borrow_count || 0,
+        examCount: x.exam_count || 0, usedRooms: x.used_rooms || 0,
+        availableRooms: x.available_rooms || 0, usageRate: x.usage_rate,
+        importedDays: x.imported_days || 0, selectedDays: x.selected_days || daysInMonth(st.year, st.month)
       };
-      st.monthTotals.usedRooms = (d.summary && d.summary.used_rooms) || 0;
-      st.monthTotals.availableRooms = (d.summary && d.summary.available_rooms) || 0;
       (d.days || []).forEach(function (x) {
         st.days[x.date] = x;
-        st.monthTotals.total += x.total_minutes || 0;
-        st.monthTotals['class'] += x.class_minutes || 0;
-        st.monthTotals.borrow += x.borrow_minutes || 0;
-        st.monthTotals.exam += x.exam_minutes || 0;
-        st.monthTotals.classCount += x.class_count || 0;
-        st.monthTotals.borrowCount += x.borrow_count || 0;
-        st.monthTotals.examCount += x.exam_count || 0;
       });
       st.loading = false;
       if (!st.selected || st.selected.slice(0, 7) !== from.slice(0, 7)) {
@@ -188,6 +184,14 @@
       UI.toast(e.message || '加载排课日历失败', 'err');
       document.getElementById('sc-day').innerHTML = '<div class="empty">加载失败：' + S.esc(e.message) + '</div>';
     });
+  }
+
+  function gotoNearestMonth() {
+    var key = st.coverage && st.coverage.nearest_imported_date;
+    if (!key) return;
+    var d = parseKey(key);
+    st.year = d.getFullYear(); st.month = d.getMonth() + 1; st.selected = '';
+    loadMonth();
   }
 
   function renderCal() {
@@ -218,20 +222,32 @@
   function renderMonthSummary() {
     var el = document.getElementById('sc-month-sum');
     if (!el) return;
-    var t = st.monthTotals || { total: 0, 'class': 0, borrow: 0, exam: 0, classCount: 0, borrowCount: 0, examCount: 0, usedRooms: 0, availableRooms: 0 };
-    var n = Object.keys(st.days || {}).length;
-    var rate = t.availableRooms ? Math.round(t.usedRooms / t.availableRooms * 1000) / 10 : 0;
+    var t = st.monthTotals || { total: 0, 'class': 0, borrow: 0, exam: 0, classCount: 0, borrowCount: 0, examCount: 0, usedRooms: 0, availableRooms: 0, usageRate: null, importedDays: 0, selectedDays: daysInMonth(st.year, st.month) };
+    var n = t.importedDays;
+    if (!n) {
+      var c = st.coverage || {};
+      var range = (c.first_imported_date || '') + (c.last_imported_date ? ' ~ ' + c.last_imported_date : '');
+      if (!c.total_imported_days) {
+        el.innerHTML = '<div class="sc-month-head">本月合计<span>已导入 0 / ' + t.selectedDays + ' 天</span></div><div class="empty">系统中还没有导入排课数据。' +
+          (canUpload() ? '<br><button class="btn btn-primary" style="margin-top:8px" onclick="Views.schedule.openUpload()">上传排课表</button>' : '') + '</div>';
+      } else {
+        el.innerHTML = '<div class="sc-month-head">本月合计<span>已导入 0 / ' + t.selectedDays + ' 天</span></div><div class="empty">本月暂无已导入排课数据。系统已导入 <b>' + (c.total_imported_days || 0) + '</b> 天，范围：' + S.esc(range) + '。' +
+          (c.nearest_imported_date ? '<br><button class="btn btn-primary" style="margin-top:8px" onclick="Views.schedule.gotoNearestMonth()">跳到最近已导入月份</button>' : '') + '</div>';
+      }
+      return;
+    }
+    var rate = t.usageRate == null ? '—' : Number(t.usageRate).toFixed(1) + '%';
     function durCard(label, m) {
       return '<div class="sc-stat sc-stat-dur" title="' + m + ' 分钟">' + durStat(m) + '<span>' + label + '</span></div>';
     }
-    el.innerHTML = '<div class="sc-month-head">本月合计<span>已导入 ' + n + ' 天</span></div>' +
+    el.innerHTML = '<div class="sc-month-head">本月合计<span>已导入 ' + n + ' / ' + t.selectedDays + ' 天</span></div>' +
       '<div class="sc-stats sc-month-stats">' +
       '  <div class="sc-stat"><b>' + t.availableRooms + '</b><span>可用教室</span></div>' +
       '  <div class="sc-stat"><b>' + t.usedRooms + '</b><span>本月使用过</span></div>' +
-      '  <div class="sc-stat"><b>' + rate.toFixed(1) + '%</b><span>使用率</span></div>' +
-      '  <div class="sc-stat"><b>' + t.classCount + '</b><span>课（45 分钟节）</span></div>' +
-      '  <div class="sc-stat"><b>' + t.borrowCount + '</b><span>借（45 分钟节）</span></div>' +
-      (t.examCount ? '  <div class="sc-stat"><b>' + t.examCount + '</b><span>考（45 分钟节）</span></div>' : '') +
+      '  <div class="sc-stat"><b>' + rate + '</b><span>使用率（教室覆盖）</span></div>' +
+      '  <div class="sc-stat"><b>' + t.classCount + '</b><span>上课节数</span></div>' +
+      '  <div class="sc-stat"><b>' + t.borrowCount + '</b><span>借用节数</span></div>' +
+      (t.examCount ? '  <div class="sc-stat"><b>' + t.examCount + '</b><span>考试节数</span></div>' : '') +
       durCard('使用总时长', t.total) +
       durCard('上课时长', t['class']) +
       (t.exam ? durCard('考试时长', t.exam) : '') +
@@ -312,9 +328,9 @@
       '  <div class="sc-stat"><b>' + regular.length + '</b><span>普通教室</span></div>' +
       '  <div class="sc-stat"><b>' + occupied.length + '</b><span>有占用</span></div>' +
       '  <div class="sc-stat ok"><b>' + free + '</b><span>空闲</span></div>' +
-      '  <div class="sc-stat"><b>' + d.summary.class_count + '</b><span>课（45 分钟节）</span></div>' +
-      '  <div class="sc-stat"><b>' + d.summary.borrow_count + '</b><span>借（45 分钟节）</span></div>' +
-      (d.summary.exam_count ? '  <div class="sc-stat"><b>' + d.summary.exam_count + '</b><span>考（45 分钟节）</span></div>' : '') +
+      '  <div class="sc-stat"><b>' + d.summary.class_count + '</b><span>上课节数</span></div>' +
+      '  <div class="sc-stat"><b>' + d.summary.borrow_count + '</b><span>借用节数</span></div>' +
+      (d.summary.exam_count ? '  <div class="sc-stat"><b>' + d.summary.exam_count + '</b><span>考试节数</span></div>' : '') +
       '  <div class="sc-stat sc-stat-dur" title="' + dur.total + ' 分钟">' + durStat(dur.total) + '<span>使用总时长</span></div>' +
       '  <div class="sc-stat sc-stat-dur" title="' + dur['class'] + ' 分钟">' + durStat(dur['class']) + '<span>上课时长</span></div>' +
       (dur.exam ? '  <div class="sc-stat sc-stat-dur" title="' + dur.exam + ' 分钟">' + durStat(dur.exam) + '<span>考试时长</span></div>' : '') +
@@ -593,5 +609,5 @@
   }
 
   window.Views = window.Views || {};
-  window.Views.schedule = { render: render, mount: mount };
+  window.Views.schedule = { render: render, mount: mount, openUpload: openUpload, gotoNearestMonth: gotoNearestMonth };
 })();

@@ -2177,6 +2177,21 @@
     audit('配置', '删除教室', no, r ? ('所属楼宇 ' + (r.building || '未填写') + '；容量 ' + (r.capacity == null ? '未填写' : r.capacity)) : '');
   }
 
+  // 批量删除教室（nos 为空表示清空全部）；历史工单与设备台账不受影响
+  function removeRooms(nos) {
+    var st = getState();
+    var set = {};
+    (nos || []).forEach(function (n) { set[n] = 1; });
+    var before = st.settings.rooms.length;
+    st.settings.rooms = st.settings.rooms.filter(function (r) { return !set[r.no]; });
+    var n = before - st.settings.rooms.length;
+    if (n > 0) {
+      save();
+      audit('配置', '批量删除教室', '', '删除 ' + n + ' 间教室' + (nos && nos.length ? '（' + nos.slice(0, 20).join('、') + (nos.length > 20 ? ' 等' : '') + '）' : '（清空全部）'));
+    }
+    return n;
+  }
+
   // ---------- 教室 / 设备档案 ----------
   var DEVICE_CATEGORIES = ['中控', '投影', '电脑', '话筒', '功放', '展台', '网络', '幕布', '录播', '其他'];
   var DEVICE_STATUS = ['在用', '备用', '维修中', '报废'];
@@ -2244,6 +2259,22 @@
     save();
     audit('配置', '删除设备', d.name, '设备类别 ' + d.category + '；所在教室 ' + d.room);
     return true;
+  }
+
+  // 批量删除设备（ids 为空表示清空全部）
+  function removeDevices(ids) {
+    var st = getState();
+    var arr = devices();
+    var set = {};
+    (ids || []).forEach(function (id) { set[id] = 1; });
+    var before = arr.length;
+    st.assets.devices = arr.filter(function (d) { return !set[d.id]; });
+    var n = before - st.assets.devices.length;
+    if (n > 0) {
+      save();
+      audit('配置', '批量删除设备', '', '删除 ' + n + ' 台设备' + (ids && ids.length ? '' : '（清空全部）'));
+    }
+    return n;
   }
 
   // 按启用的教室批量生成标准设备台账（同一教室同名设备不重复生成）
@@ -2414,7 +2445,7 @@
         ['类别', '选填：' + DEVICE_CATEGORIES.join(' / ') + '，默认 其他', '投影'],
         ['品牌型号', '选填', '爱普生 CB-X06'],
         ['序列号SN', '选填；填写后将作为唯一标识，优先于 教室+名称 判重', 'EPS2024001'],
-        ['教室编号', '必填；须与「基础配置 → 教室清单」中的编号一致', '2311'],
+        ['教室编号', '必填；须与「教室/设备档案 → 教室档案」中的编号一致', '2311'],
         ['启用日期', '选填，格式 YYYY-MM-DD', '2024-03-01'],
         ['保修至', '选填，格式 YYYY-MM-DD', '2027-03-01'],
         ['累计维修', '选填，填写数字，默认 0', '2'],
@@ -3629,8 +3660,8 @@
     parseRows: parseRows, commitImport: commitImport, dupeCount: dupeCount, exportRows: exportRows, EXPORT_HEADERS: EXPORT_HEADERS,
     isDailyWorkbook: isDailyWorkbook, parseDailyWorkbook: parseDailyWorkbook, buildDailyWorkbook: buildDailyWorkbook,
     buildBackup: buildBackup, restoreBackup: restoreBackup,
-    addRoom: addRoom, updateRoom: updateRoom, removeRoom: removeRoom,
-    devices: devices, addDevice: addDevice, updateDevice: updateDevice, removeDevice: removeDevice,
+    addRoom: addRoom, updateRoom: updateRoom, removeRoom: removeRoom, removeRooms: removeRooms,
+    devices: devices, addDevice: addDevice, updateDevice: updateDevice, removeDevice: removeDevice, removeDevices: removeDevices,
     initDevices: initDevices, deviceSummary: deviceSummary, warrantyInfo: warrantyInfo, roomProfiles: roomProfiles,
     previewDeviceImport: previewDeviceImport, commitDeviceImport: commitDeviceImport, buildDevicesWorkbook: buildDevicesWorkbook,
     DEVICE_CATEGORIES: DEVICE_CATEGORIES, DEVICE_STATUS: DEVICE_STATUS,

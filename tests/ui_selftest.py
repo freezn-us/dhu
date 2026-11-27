@@ -5,7 +5,9 @@
 import datetime
 import json
 import os
+import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -45,6 +47,8 @@ TMP_DIR = tempfile.mkdtemp(prefix='dhu_selftest_')
 DB_PATH = os.path.join(TMP_DIR, 'dhu_selftest_%d.db' % PORT)
 if os.path.exists(DB_PATH):
     os.remove(DB_PATH)
+if os.environ.get('DHU_OPS_TEST_LICENSE'):
+    shutil.copyfile(os.environ['DHU_OPS_TEST_LICENSE'], os.path.join(TMP_DIR, 'license.json'))
 
 
 def start_server():
@@ -54,8 +58,9 @@ def start_server():
     env['DHU_OPS_INITIAL_ADMIN_PWD'] = 'admin123'  # 测试固定初始口令，跳过强制改密
     # 注意：Windows 下 click/colorama 写 DEVNULL 会抛 OSError，输出重定向到日志文件
     log = open(os.path.join(OUT, 'flask-server.log'), 'ab', buffering=0)
-    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, 'server.py')],
-                            cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+    cmd = ([os.environ['DHU_OPS_TEST_SERVER_EXE']] if os.environ.get('DHU_OPS_TEST_SERVER_EXE')
+           else [sys.executable, os.path.join(ROOT, 'server.py')])
+    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
     deadline = time.time() + 15
     while time.time() < deadline:
         try:
@@ -78,6 +83,41 @@ def api(path, token=None, data=None):
 server = start_server()
 BASE = 'http://127.0.0.1:%d/index.html' % PORT
 TOKEN = api('/api/login', data={'name': 'admin', 'pwd': 'admin123'})['token']
+
+
+def seed_schedule():
+    """向临时库写入当天及一个未来月份的排课，覆盖空区间跳转和跨页一致性。"""
+    today = datetime.date.today().isoformat()
+    future = (datetime.date.today() + datetime.timedelta(days=45)).isoformat()
+    slots = [
+        {'start': '08:00', 'end': '08:50', 'minutes': 50},
+        {'start': '09:00', 'end': '09:40', 'minutes': 40},
+        {'start': '10:00', 'end': '10:45', 'minutes': 45},
+    ]
+    rows = [
+        ('松1101', 0, 0b011, 0, 0),
+        ('松1102', 0, 0, 0b010, 0),
+        ('松2201', 0, 0, 0, 0b100),
+        ('体育馆', 1, 0b111, 0b111, 0b111),
+    ]
+    conn = sqlite3.connect(DB_PATH)
+    for date in (today, future):
+        conn.execute(
+            'INSERT INTO schedule_days (date, weekday, slots_json, source_name, source_sha256, '
+            'imported_at, imported_by, room_count, regular_rooms, class_count, borrow_count, exam_count) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            (date, '自测', json.dumps(slots), 'ui-test.pdf', '0' * 64,
+             '2026-01-01T00:00:00', 'test', 4, 1, 999, 999, 999))
+        for name, special, cm, bm, em in rows:
+            conn.execute(
+                'INSERT INTO schedule_rooms (date, name, building, digits, capacity, special, '
+                'class_mask, borrow_mask, exam_mask) VALUES (?,?,?,?,?,?,?,?,?)',
+                (date, name, '一教', '', 100, special, cm, bm, em))
+    conn.commit()
+    conn.close()
+
+
+seed_schedule()
 # 登录流程用独立账号验证；账号在页面完成 seedDemo 之后再创建（工程师名单来自 state）
 
 
@@ -302,8 +342,10 @@ def main():
 
         # ---------- 7. 报表 ----------
         page.evaluate("App.go('reports')")
-        page.wait_for_timeout(500)
-        check('报表 KPI 渲染', page.locator('.kpi').count() == 5, page.locator('.kpi').count())
+        page.wait_for_timeout(1000)
+        check('报表 KPI 渲染', page.locator('.kpi').count() >= 5, page.locator('.kpi').count())
+        schedule_text = page.locator('#report-schedule').inner_text()
+        check('报表排课区块显示统一指标', '可用教室' in schedule_text and '上课节数' in schedule_text and '175' in schedule_text and '100.0%' in schedule_text, schedule_text[:240].replace('\n', ' '))
         check('故障类型图有数据', page.locator('.legend-row').count() >= 3, page.locator('.legend-row').count())
         total_before = page.evaluate('Store.stats(UI.daysAgoStr(29), UI.todayStr()).total')
         check('近30天统计有数据', total_before > 10, total_before)
@@ -324,8 +366,9 @@ def main():
             import openpyxl
             wb = openpyxl.load_workbook(xlsx_path)
             sheets = wb.sheetnames
-            check('Excel 含 6 个工作表', len(sheets) == 6, sheets)
+            check('Excel 含 7 个工作表', len(sheets) == 7, sheets)
             check('Excel 汇总表有数据', wb['汇总'].max_row >= 10, wb['汇总'].max_row)
+            check('Excel 含排课统计及当天明细', '排课统计' in sheets and wb['排课统计'].max_row >= 19 and any(cell.value == datetime.date.today().isoformat() for row in wb['排课统计'].iter_rows() for cell in row), sheets)
             check('Excel 明细表为日志明细', '日志明细' in sheets and wb['日志明细'].max_row > 5, sheets)
         except Exception as e:
             check('Excel 文件可被解析', False, e)
@@ -347,6 +390,76 @@ def main():
         check('PDF 报告含分析报告章节', pdf_check['hasAnalysis'], pdf_check)
         check('PDF 报告含 KPI + 页眉', pdf_check['hasHeader'], pdf_check)
         check('PDF 报告含 @media print', pdf_check['hasPrintMedia'], pdf_check)
+
+        # 阶段筛选只刷新工单；排课数据保持同一日期汇总。
+        before_stage = page.locator('#report-schedule').inner_text()
+        page.evaluate("Views.reports.setStage('__none__')")
+        page.wait_for_timeout(600)
+        check('工单阶段筛选不改变排课汇总', page.locator('#report-schedule').inner_text() == before_stage)
+        page.evaluate("Views.reports.setStage('')")
+        page.wait_for_timeout(500)
+
+        # 排课接口独立失败：工单 KPI 仍正常显示，恢复后可单独重试。
+        page.route('**/api/schedule/days?*', lambda route: route.fulfill(status=200, content_type='application/json', body='{invalid json'))
+        page.evaluate('Views.reports.retrySchedule()')
+        page.wait_for_timeout(600)
+        check('排课失败不拖垮工单报表', '加载失败' in page.locator('#report-schedule').inner_text() and page.locator('.kpi').count() >= 5)
+        page.unroute('**/api/schedule/days?*')
+        page.evaluate('Views.reports.retrySchedule()')
+        page.wait_for_timeout(700)
+
+        # 旧日期请求延迟返回，最终页面必须保留新区间的所选 3 天。
+        race_text = page.evaluate("""
+        (async function(){
+          var base = UI.monthStart();
+          function plus(n){var d=new Date(base+'T00:00:00');d.setDate(d.getDate()+n);return Store.dateKey(d);}
+          var two=plus(1), three=plus(2), original=window.fetch;
+          window.fetch=function(url,options){
+            if(String(url).indexOf('/api/schedule/days?')>=0 && String(url).indexOf('to='+two)>=0){
+              return new Promise(function(resolve,reject){setTimeout(function(){original(url,options).then(resolve,reject);},700);});
+            }
+            return original(url,options);
+          };
+          Views.reports.setDate('to',two);
+          Views.reports.setDate('to',three);
+          await new Promise(function(r){setTimeout(r,1300);});
+          window.fetch=original;
+          return document.getElementById('report-schedule').innerText;
+        })()
+        """)
+        check('快速切换日期不被旧排课请求覆盖', '所选 3 天' in race_text, race_text[:160].replace('\n', ' '))
+        page.evaluate("Views.reports.applyPeriod('month')")
+        page.wait_for_timeout(800)
+
+        # 排课查询与报表读取同一个后端 summary。
+        page.evaluate("App.go('schedule')")
+        page.wait_for_timeout(1000)
+        month_text = page.locator('#sc-month-sum').inner_text()
+        check('排课查询月度汇总与报表一致', '175' in month_text and '100.0%' in month_text and '上课节数' in month_text, month_text[:240].replace('\n', ' '))
+
+        # 报表切到没有排课的未来区间时，应显示全局导入覆盖并可一键跳到最近已导入月份。
+        page.evaluate("App.go('reports')")
+        page.wait_for_timeout(700)
+        empty_from = (datetime.date.today() + datetime.timedelta(days=90)).isoformat()
+        empty_to = (datetime.date.today() + datetime.timedelta(days=120)).isoformat()
+        page.evaluate('Views.reports.setDate("to","%s")' % empty_to)
+        page.wait_for_timeout(500)
+        page.evaluate('Views.reports.setDate("from","%s")' % empty_from)
+        page.wait_for_timeout(900)
+        empty_schedule_text = page.locator('#report-schedule').inner_text()
+        check('报表空区间显示导入覆盖并可一键跳转', '已导入 2 天' in empty_schedule_text and '切换到最近已导入排课' in empty_schedule_text, empty_schedule_text[:280].replace('\n', ' '))
+        page.evaluate('Views.reports.gotoNearestSchedule()')
+        page.wait_for_timeout(900)
+        jumped_text = page.locator('#report-schedule').inner_text()
+        check('一键切换后显示排课统计数据', '175' in jumped_text and '100.0%' in jumped_text and '可用教室' in jumped_text, jumped_text[:240].replace('\n', ' '))
+        future_ym = (datetime.date.today() + datetime.timedelta(days=45)).strftime('%Y-%m')
+        page.evaluate("App.go('schedule')")
+        page.wait_for_timeout(600)
+        page.fill('#sc-month-pick', future_ym)
+        page.dispatch_event('#sc-month-pick', 'change')
+        page.wait_for_timeout(900)
+        future_month_text = page.locator('#sc-month-sum').inner_text()
+        check('报表跳转后的日期与排课查询口径一致', '175' in future_month_text and '100.0%' in future_month_text and '上课节数' in future_month_text, future_month_text[:240].replace('\n', ' '))
 
         # ---------- 8. 数据导入（XLSX 通用格式） ----------
         import openpyxl
@@ -402,6 +515,48 @@ def main():
         after = page.evaluate('Store.getState().tickets.length')
         check('XLSX 导入后日志 +2', after == before + 2, '%s -> %s' % (before, after))
 
+        # ---------- 9.5 一次性运维工作台导入（隐藏路由、原格式、查重） ----------
+        ops_xlsx = os.path.join(OUT, 'ops-workbench.xlsx')
+        wb_ops = openpyxl.Workbook()
+        ws_ops = wb_ops.active
+        ws_ops.title = '运维记录'
+        ws_ops.append([None, '模块', '标题', '日期', '教学楼', '区域', '教室编号', '对象', '故障类型', '分类', '状态', '优先级', '时段', '现象描述', '处理措施', '处理人', '耗时_分钟', '责任人', '配件名称', '配件数量', '备注', '录入人'])
+        ws_ops.append([None, '运维记录', '2522 中控异常', '2026-11-02', '第二教学楼', 'B区', '2522开机故障', '中控系统', '显示器问题', '硬件', '已完成', '高', '课前巡检', '显示器无信号', '重新插拔视频线', '周杨，宋华', 5, '周杨，宋华', None, None, None, 'tester'])
+        ws_ops.append([None, '运维记录', '课前巡检', '2026-11-03', '第一教学楼', 'A区', None, '中控系统', '正常', '流程规范', '未完成', '低', '课前巡检', '检查设备', None, None, None, None, None, None, None, 'tester'])
+        ws_ops.append([None, '运维记录', '缺现象时使用标题', '2026-11-03T10:20', '第二教学楼', 'A区', '2309.2312', '中控系统', '网络/软件', '网络', '处理中', '中', '课中', None, '继续观察', '刘铮', None, None, None, None, None, 'tester'])
+        wb_ops.create_sheet('操作日志').append(['时间', '用户', '操作'])
+        wb_ops.create_sheet('变更历史').append(['时间', '用户', '变更明细'])
+        wb_ops.save(ops_xlsx)
+        page.evaluate("App.go('ops-import')")
+        page.wait_for_timeout(400)
+        check('一次性导入页可手动访问', page.locator('.page-title').inner_text() == '运维工作台一次性导入', page.locator('.page-title').inner_text())
+        check('一次性导入页不进入菜单', page.locator('.menu-item[data-route="ops-import"]').count() == 0)
+        before = page.evaluate('Store.getState().tickets.length')
+        page.set_input_files('#ops-import-file', ops_xlsx)
+        page.wait_for_timeout(800)
+        txt = page.locator('#ops-import-result').inner_text()
+        check('运维工作台原格式可预览 3 行', '可导入 3 条' in txt and '操作日志、变更历史' in txt, txt[:180].replace('\n', ' '))
+        check('缺时间与异常教室给出提醒', '推定为 07:30' in txt and '唯一四位编号' in txt, txt[:240].replace('\n', ' '))
+        page.click('#ops-confirm-import')
+        page.wait_for_timeout(900)
+        after = page.evaluate('Store.getState().tickets.length')
+        check('一次性导入后日志 +3', after == before + 3, '%s -> %s' % (before, after))
+        ops_rows = page.evaluate("Store.getState().tickets.filter(t=>t.source==='运维工作台导入')")
+        check('导入状态映射完整', sorted([t['status'] for t in ops_rows]) == ['closed', 'new', 'processing'], [t['status'] for t in ops_rows])
+        extracted = next((t for t in ops_rows if t['room'] == '2522'), None)
+        check('异常教室提取且原值留痕', bool(extracted) and '2522开机故障' in extracted['remark'], extracted)
+        check('缺现象使用标题且时间推定', any(t['desc'] == '缺现象时使用标题' for t in ops_rows) and extracted and extracted['createdAt'].endswith('07:30'), '')
+        check('其他工作表未混入业务日志', all(t['caller'] == '运维工作台' for t in ops_rows) and len(ops_rows) == 3, len(ops_rows))
+        page.set_input_files('#ops-import-file', ops_xlsx)
+        page.wait_for_timeout(800)
+        txt = page.locator('#ops-import-result').inner_text()
+        check('一次性导入重复上传实时查重', '系统已有重复 3 条' in txt and page.locator('#ops-confirm-import').count() == 0, txt[:150].replace('\n', ' '))
+        page.evaluate("window.__opsAdminFn=Store.isAdmin;Store.isAdmin=function(){return false};App.render()")
+        page.wait_for_timeout(300)
+        check('非管理员不能停留一次性导入页', not page.url.endswith('#/ops-import'), page.url)
+        page.evaluate("Store.isAdmin=window.__opsAdminFn;delete window.__opsAdminFn;App.go('data')")
+        page.wait_for_timeout(400)
+
         # ---------- 10. 备份 / 恢复 ----------
         with page.expect_download() as dl3:
             page.click('button:has-text("导出备份 JSON")')
@@ -435,11 +590,30 @@ def main():
         patrols_restored = page.evaluate('Store.getState().patrols.length')
         check('备份恢复含巡视记录', patrols_restored >= 21, patrols_restored)
 
-        # ---------- 11. 配置增删 ----------
-        page.evaluate("App.go('settings')")
+        # ---------- 11. 教室档案 / 设备台账 ----------
+        page.evaluate("App.go('assets')")
         page.wait_for_timeout(400)
         rooms_n = page.evaluate('Store.getState().settings.rooms.length')
-        check('教室清单加载（真实容量表）', rooms_n > 200, rooms_n)
+        check('教室档案加载（真实容量表）', rooms_n > 200, rooms_n)
+        check('教室档案提供导入/导出入口', page.locator('button:has-text("导入 Excel")').count() > 0)
+        room_rows = page.locator('.data-table tbody tr').count()
+        check('教室档案每页 30 条', 0 < room_rows <= 30, room_rows)
+        check('教室档案提供批量删除入口',
+              page.locator('button:has-text("删除本页")').count() > 0
+              and page.locator('button:has-text("删除全部")').count() > 0)
+        page.click('.tabs button:has-text("设备台账")')
+        page.wait_for_timeout(300)
+        check('设备台账提供批量删除入口',
+              page.locator('button:has-text("删除本页")').count() > 0
+              and page.locator('button:has-text("删除全部")').count() > 0)
+        page.click('.tabs button:has-text("教室档案")')
+        page.wait_for_timeout(300)
+        page.evaluate("App.go('dashboard')")
+        page.wait_for_timeout(300)
+        wall_groups = page.locator('.wall').count()
+        check('状态墙按楼栋分组', wall_groups > 1, wall_groups)
+        page.evaluate("App.go('assets')")
+        page.wait_for_timeout(300)
         page.click('button:has-text("新增教室")')
         page.wait_for_timeout(300)
         page.fill('#r-no', '2399')
@@ -456,6 +630,9 @@ def main():
               new_room)
         page.evaluate('Store.removeRoom("2399")')
         check('删除教室成功', page.evaluate('Store.getState().settings.rooms.length') == rooms_n)
+        page.evaluate("App.go('settings')")
+        page.wait_for_timeout(300)
+        check('基础配置已移除教室清单 tab', page.locator('button:has-text("教室清单")').count() == 0)
 
         # ---------- 12. 刷新持久化 ----------
         page.evaluate("App.go('tickets')")

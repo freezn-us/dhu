@@ -103,6 +103,21 @@ def _read_version():
 
 VERSION = _read_version()
 
+
+def _build_stamp():
+    """生成前端资源缓存戳：版本号 + 构建时间，确保升级后浏览器不会继续用旧 JS/CSS。"""
+    try:
+        with open(os.path.join(ROOT, 'assets', 'version.json'), 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        bt = str(data.get('buildTime') or '')
+        stamp = ''.join(ch for ch in bt if ch.isdigit())[:14]
+        return (data.get('version') or VERSION) + (('-' + stamp) if stamp else '')
+    except Exception:
+        return VERSION
+
+
+BUILD_STAMP = _build_stamp()
+
 # ---------- 运行日志：数据目录下 logs/server.log，5MB × 3 份滚动 ----------
 # 与业务审计（audit_logs 表）分离：这里记录启动、保存、备份恢复、授权等运行事件，
 # 便于客户现场在无法远程时直接取日志排查。
@@ -845,8 +860,92 @@ def require_auth(fn):
 # ---------- 授权（License） ----------
 import license_key  # noqa: E402
 
-_LIC_DIR = os.path.dirname(DB) or CONFIG_DIR
+_LIC_DATA_DIR = os.path.dirname(DB) or CONFIG_DIR   # 授权落盘目录（导入/状态写入）
+_LIC_DIR = _LIC_DATA_DIR
+if not os.path.exists(os.path.join(_LIC_DIR, 'license.json')):
+    # 兜底：数据目录没有授权时，依次尝试程序目录与打包内置资源（exe 内嵌通用授权）
+    for _d in (CONFIG_DIR, ROOT):
+        if _d and os.path.exists(os.path.join(_d, 'license.json')):
+            _LIC_DIR = _d
+            break
 _lic_cache = {'ts': 0, 'st': None}
+
+# 授权信息直达页（/license）：本机可匿名查看；其他设备需管理员登录后显示完整信息
+LICENSE_PAGE_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>授权信息 · 东华大学多媒体教室运维系统</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5fa;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#1f2329}
+.wrap{max-width:620px;margin:48px auto;padding:0 16px}
+.card{background:#fff;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.08);padding:26px 28px}
+h1{font-size:19px;margin:0 0 4px}.sub{font-size:13px;color:#8f959e;margin-bottom:18px}
+.badge{display:inline-block;border-radius:4px;padding:3px 10px;font-size:12.5px;font-weight:600;margin-bottom:14px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #f0f1f3;font-size:14px}
+.row:last-child{border-bottom:0}.row .k{color:#646a73}.row .v{font-weight:600;text-align:right;word-break:break-all}
+.mono{font-family:ui-monospace,Consolas,monospace;letter-spacing:.5px}
+.hint{margin-top:14px;font-size:13px;color:#8f959e;line-height:1.9}
+.btn{display:inline-block;margin-top:14px;padding:8px 16px;border-radius:6px;background:#1677ff;color:#fff;text-decoration:none;font-size:14px;border:0;cursor:pointer}
+.btn.ghost{background:#f2f3f5;color:#1f2329;margin-left:8px}
+.err{color:#cf1322}
+</style>
+</head>
+<body>
+<div class="wrap"><div class="card">
+<h1>授权信息</h1>
+<div class="sub">东华大学多媒体教室运维系统</div>
+<div id="content"><div class="hint">正在读取授权信息...</div></div>
+</div></div>
+<script>
+(function(){
+  var token='';
+  try{token=localStorage.getItem('dhu_ops_token')||'';}catch(e){}
+  var map={valid:['已授权','#389e0d','#f6ffed'],trial:['授权有效','#d46b08','#fff7e6'],
+    grace:['已到期 · 宽限期（只读）','#d4380d','#fff2e8'],expired:['已过期 · 停止服务','#cf1322','#fff1f0'],
+    invalid:['授权异常','#cf1322','#fff1f0']};
+  function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+  function row(k,v){return '<div class="row"><span class="k">'+k+'</span><span class="v">'+v+'</span></div>';}
+  function render(st){
+    var m=map[st.state]||map.invalid, box=document.getElementById('content');
+    var days=st.days_left, dtxt='—';
+    if(typeof days==='number'){
+      if(days>0)dtxt='剩余 '+days+' 天';else if(days===0)dtxt='今天到期';else dtxt='已过期 '+Math.abs(days)+' 天';
+    }
+    var html='<span class="badge" style="background:'+m[2]+';color:'+m[1]+'">'+m[0]+'</span>';
+    if(st.masked){
+      html+='<div class="hint">当前设备未登录管理员，仅显示授权状态。<br>如需查看授权单位、有效期与机器码，请先登录管理后台，再刷新本页。</div>'+
+        '<a class="btn" href="/index.html">去登录</a>';
+      box.innerHTML=html;return;
+    }
+    html+='<div style="margin-top:6px">'+
+      row('授权单位',esc(st.org||'—'))+
+      row('版本 / 用户数',esc(st.edition||'—')+' · '+esc(st.max_users||'—')+' 用户')+
+      row('有效期',esc(st.issued||'—')+' 至 <b>'+esc(st.expires||'—')+'</b>')+
+      row('剩余天数',esc(dtxt))+
+      row('本机机器码','<span class="mono" id="mc">'+esc(st.machine||'—')+'</span>')+
+      '</div>';
+    if(st.reason) html+='<div class="hint err">'+esc(st.reason)+'</div>';
+    html+='<button class="btn ghost" onclick="copyMc()">复制机器码</button>'+
+      '<a class="btn" href="/index.html">返回系统</a>'+
+      '<div class="hint">续期方式：把「本机机器码」发给厂商，收到新授权文件后在「基础配置」中导入即可，无需重装系统。</div>';
+    box.innerHTML=html;
+  }
+  window.copyMc=function(){
+    var el=document.getElementById('mc'),t=el?el.textContent:'';
+    if(!t||t==='—')return;
+    if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t);}
+    alert('机器码：'+t);
+  };
+  fetch('/api/license',{headers:token?{'Authorization':'Bearer '+token}:{}})
+    .then(function(r){return r.json();})
+    .then(render)
+    .catch(function(e){document.getElementById('content').innerHTML='<div class="hint err">读取失败：'+esc(e.message||e)+'</div>';});
+})();
+</script>
+</body>
+</html>"""
 
 
 def license_status(force=False):
@@ -906,9 +1005,37 @@ def _module_gate():
     return None
 
 
+def _is_local_request():
+    """判断请求是否来自本机（用于授权直达页的匿名只读展示）。"""
+    ip = (request.remote_addr or '').strip()
+    return ip in ('127.0.0.1', '::1') or ip.startswith('127.')
+
+
 @app.route('/api/license', methods=['GET'])
 def api_license_get():
-    return jsonify(license_status(force=True))
+    st = license_status(force=True)
+    try:
+        row = auth_user()
+        admin = bool(row) and is_admin_user(row['name'])
+    except Exception:
+        admin = False
+    # 非本机且未登录管理员：只返回概要，隐藏机构与机器码，避免内网信息泄露
+    if not _is_local_request() and not admin:
+        return jsonify({
+            'state': st.get('state'),
+            'days_left': st.get('days_left'),
+            'reason': st.get('reason') or '',
+            'masked': True,
+        })
+    return jsonify(st)
+
+
+@app.route('/license')
+def license_page():
+    """授权信息直达页：本机打开可匿名查看；其他设备需登录管理员后才显示完整信息。"""
+    resp = Response(LICENSE_PAGE_HTML, mimetype='text/html')
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
 
 
 @app.route('/api/license', methods=['POST'])
@@ -923,7 +1050,7 @@ def api_license_post(user):
     text = (text or '').strip()
     if not text:
         return jsonify({'error': '授权内容为空'}), 400
-    ok, res = license_key.import_license(_LIC_DIR, text)
+    ok, res = license_key.import_license(_LIC_DATA_DIR, text)
     _lic_cache['st'] = None
     if not ok:
         log.warning('导入授权失败：%s', res)
@@ -989,25 +1116,44 @@ def _schedule_slots(class_mask, borrow_mask, exam_mask, count):
     return out
 
 
-def _schedule_minutes(slots, rooms):
-    """按普通教室累计上课/考试/借用分钟数；特殊行不计入，与空闲统计口径一致。"""
-    class_minutes = borrow_minutes = exam_minutes = 0
+def _schedule_metrics(slots, rooms):
+    """按普通教室统计节数与时长；特殊行不参与任何普通教室指标。"""
+    counts = {'class': 0, 'borrow': 0, 'exam': 0}
+    minutes = {'class': 0, 'borrow': 0, 'exam': 0}
+    available, used = set(), set()
     n = len(slots)
     for r in rooms:
         if r['special']:
             continue
+        name = r['name'] if 'name' in r.keys() else ''
+        available.add(name)
         class_mask = int(r['class_mask'] or 0)
         borrow_mask = int(r['borrow_mask'] or 0)
         exam_mask = int(r['exam_mask'] or 0) if 'exam_mask' in r.keys() else 0
+        room_used = False
         for i in range(n):
-            mins = int((slots[i] or {}).get('minutes') or 45)
+            kind = None
             if class_mask & (1 << i):
-                class_minutes += mins
+                kind = 'class'
             elif exam_mask & (1 << i):
-                exam_minutes += mins
+                kind = 'exam'
             elif borrow_mask & (1 << i):
-                borrow_minutes += mins
-    return class_minutes, borrow_minutes, exam_minutes
+                kind = 'borrow'
+            if not kind:
+                continue
+            counts[kind] += 1
+            minutes[kind] += int((slots[i] or {}).get('minutes') or 45)
+            room_used = True
+        if room_used:
+            used.add(name)
+    return {
+        'available_rooms': len(available), 'used_rooms': len(used),
+        'usage_rate': round(len(used) / len(available) * 100, 1) if available else None,
+        'class_count': counts['class'], 'borrow_count': counts['borrow'],
+        'exam_count': counts['exam'], 'class_minutes': minutes['class'],
+        'borrow_minutes': minutes['borrow'], 'exam_minutes': minutes['exam'],
+        'total_minutes': sum(minutes.values()),
+    }
 
 
 def _schedule_cleanup(paths):
@@ -1208,34 +1354,58 @@ def api_schedule_days(user):
         'slots_json, imported_at, imported_by '
         'FROM schedule_days WHERE date BETWEEN ? AND ? ORDER BY date', (d1.isoformat(), d2.isoformat())).fetchall()
     rrows = conn.execute(
-        'SELECT date, special, class_mask, borrow_mask, exam_mask FROM schedule_rooms '
+        'SELECT date, name, special, class_mask, borrow_mask, exam_mask FROM schedule_rooms '
         'WHERE date BETWEEN ? AND ?', (d1.isoformat(), d2.isoformat())).fetchall()
-    used_row = conn.execute(
-        'SELECT COUNT(DISTINCT name) FROM schedule_rooms '
-        'WHERE date BETWEEN ? AND ? AND special=0 AND (class_mask<>0 OR borrow_mask<>0 OR exam_mask<>0)',
-        (d1.isoformat(), d2.isoformat())).fetchone()
-    room_row = conn.execute(
-        'SELECT MAX(regular_rooms) FROM schedule_days WHERE date BETWEEN ? AND ?',
-        (d1.isoformat(), d2.isoformat())).fetchone()
+    cov = conn.execute('SELECT MIN(date), MAX(date), COUNT(*) FROM schedule_days').fetchone()
+    first_imported_date, last_imported_date = cov[0], cov[1]
+    total_imported_days = int(cov[2] or 0)
     conn.close()
     by_date = {}
+    available, used = set(), set()
     for r in rrows:
         by_date.setdefault(r['date'], []).append(r)
+        if not r['special']:
+            available.add(r['name'])
+            if r['class_mask'] or r['borrow_mask'] or r['exam_mask']:
+                used.add(r['name'])
     days = []
+    totals = {k: 0 for k in ('class_count', 'borrow_count', 'exam_count',
+                             'class_minutes', 'borrow_minutes', 'exam_minutes', 'total_minutes')}
     for r in rows:
         slots = json.loads(r['slots_json'] or '[]')
-        class_minutes, borrow_minutes, exam_minutes = _schedule_minutes(slots, by_date.get(r['date'], []))
+        metrics = _schedule_metrics(slots, by_date.get(r['date'], []))
         item = dict(r)
         item.pop('slots_json', None)
-        item['class_minutes'] = class_minutes
-        item['borrow_minutes'] = borrow_minutes
-        item['exam_minutes'] = exam_minutes
-        item['total_minutes'] = class_minutes + borrow_minutes + exam_minutes
+        item['regular_rooms'] = metrics['available_rooms']
+        item['available_rooms'] = metrics['available_rooms']
+        item['used_rooms'] = metrics['used_rooms']
+        item['usage_rate'] = metrics['usage_rate']
+        for k in totals:
+            item[k] = metrics[k]
+            totals[k] += metrics[k]
         days.append(item)
-    return jsonify({'days': days, 'summary': {
-        'used_rooms': int(used_row[0] or 0),
-        'available_rooms': int(room_row[0] or 0)
-    }})
+    nearest_imported_date = days[0]['date'] if days else None
+    if not nearest_imported_date and total_imported_days:
+        conn = get_db()
+        try:
+            before = conn.execute('SELECT MAX(date) FROM schedule_days WHERE date < ?',
+                                  (d1.isoformat(),)).fetchone()[0]
+            after = conn.execute('SELECT MIN(date) FROM schedule_days WHERE date > ?',
+                                 (d2.isoformat(),)).fetchone()[0]
+        finally:
+            conn.close()
+        nearest_imported_date = before or after
+    summary = {
+        'selected_days': (d2 - d1).days + 1, 'imported_days': len(days),
+        'available_rooms': len(available), 'used_rooms': len(used),
+        'usage_rate': round(len(used) / len(available) * 100, 1) if available else None,
+        'first_imported_date': first_imported_date,
+        'last_imported_date': last_imported_date,
+        'total_imported_days': total_imported_days,
+        'nearest_imported_date': nearest_imported_date,
+    }
+    summary.update(totals)
+    return jsonify({'days': days, 'summary': summary})
 
 
 @app.route('/api/schedule/day', methods=['GET'])
@@ -1257,7 +1427,10 @@ def api_schedule_day(user):
     conn.close()
     slots = json.loads(row['slots_json'] or '[]')
     n = len(slots)
-    class_minutes, borrow_minutes, exam_minutes = _schedule_minutes(slots, db_rooms)
+    metrics = _schedule_metrics(slots, db_rooms)
+    summary = {'rooms': row['room_count'], 'regular_rooms': metrics['available_rooms'],
+               'special_rooms': max(0, row['room_count'] - metrics['available_rooms'])}
+    summary.update(metrics)
     rooms = [{
         'name': r['name'], 'building': r['building'], 'digits': r['digits'],
         'capacity': r['capacity'], 'special': bool(r['special']),
@@ -1265,12 +1438,7 @@ def api_schedule_day(user):
     } for r in db_rooms]
     return jsonify({
         'date': row['date'], 'weekday': row['weekday'], 'slots': slots,
-        'summary': {'rooms': row['room_count'], 'regular_rooms': row['regular_rooms'],
-                    'class_count': row['class_count'], 'borrow_count': row['borrow_count'],
-                    'exam_count': row['exam_count'],
-                    'class_minutes': class_minutes, 'borrow_minutes': borrow_minutes,
-                    'exam_minutes': exam_minutes,
-                    'total_minutes': class_minutes + borrow_minutes + exam_minutes},
+        'summary': summary,
         'source': {'name': row['source_name'], 'imported_at': row['imported_at'],
                    'imported_by': row['imported_by']},
         'rooms': rooms,
@@ -1317,7 +1485,19 @@ def api_schedule_source(user):
 # ---------- 静态文件 ----------
 @app.route('/')
 def index():
-    resp = send_from_directory(ROOT, 'index.html')
+    return _render_index()
+
+
+@app.route('/index.html')
+def index_html():
+    # 页面实际入口是 /index.html，必须同样注入构建戳，否则资源会带上字面量 __BUILD__
+    return _render_index()
+
+
+def _render_index():
+    with open(os.path.join(ROOT, 'index.html'), 'r', encoding='utf-8') as f:
+        html = f.read().replace('__BUILD__', BUILD_STAMP)
+    resp = Response(html, mimetype='text/html')
     resp.headers['Cache-Control'] = 'no-store'
     return resp
 

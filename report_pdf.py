@@ -9,7 +9,10 @@
   rooms: [{name, count}],
   statuses: [{name, count, color}],
   trend: [{date, count}],
-  engineers: [{name, total, resolved, closed, handleAvg, sat}]
+  engineers: [{name, total, resolved, closed, handleAvg, sat}],
+  schedule: {selected_days, imported_days, available_rooms, used_rooms, usage_rate,
+             class_count, borrow_count, exam_count, total_minutes,
+             class_minutes, borrow_minutes, exam_minutes}
 }
 """
 import io
@@ -141,7 +144,7 @@ def build_report_pdf(p):
 
     story = []
     story.append(Paragraph('东华大学松江校区多媒体教室运维统计报告', S['title']))
-    story.append(Paragraph('数据来源：每日工作日志与报修记录自动汇总 · 系统生成', S['sub']))
+    story.append(Paragraph('数据来源：每日工作日志、报修记录与排课表自动汇总 · 系统生成', S['sub']))
     story.append(Spacer(1, 8))
 
     meta = '统计区间：<b>%s</b>（共 %s 天）　·　生成时间：%s　·　编制单位：%s' % (
@@ -441,6 +444,47 @@ def build_report_pdf(p):
         ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6),
     ]))
     story.append(et)
+
+    # 八、排课使用统计（与工单统计共用日期，不套用阶段筛选）
+    schedule = p.get('schedule')
+    if isinstance(schedule, dict):
+        story.append(Paragraph('八、排课使用统计', S['h2']))
+        story.append(Paragraph('已导入 %s / 所选 %s 天；仅统计普通教室，未导入日期不参与计算。' % (
+            schedule.get('imported_days') or 0, schedule.get('selected_days') or 0), S['note']))
+        if schedule.get('imported_days'):
+            def _mins(key):
+                value = schedule.get(key) or 0
+                return '%s 分钟（%.1f 小时）' % (value, value / 60.0)
+
+            rate = schedule.get('usage_rate')
+            schedule_rows = [
+                [Paragraph('指标', S['cellb']), Paragraph('数值', S['cellb_r']),
+                 Paragraph('指标', S['cellb']), Paragraph('数值', S['cellb_r'])],
+                [Paragraph('可用教室', S['cell']), Paragraph('%s 间' % (schedule.get('available_rooms') or 0), S['cell_r']),
+                 Paragraph('使用教室', S['cell']), Paragraph('%s 间' % (schedule.get('used_rooms') or 0), S['cell_r'])],
+                [Paragraph('使用率（教室覆盖）', S['cell']), Paragraph('—' if rate is None else '%.1f%%' % rate, S['cell_r']),
+                 Paragraph('上课 / 借用 / 考试节数', S['cell']),
+                 Paragraph('%s / %s / %s 节' % (schedule.get('class_count') or 0,
+                                                schedule.get('borrow_count') or 0,
+                                                schedule.get('exam_count') or 0), S['cell_r'])],
+                [Paragraph('使用总时长', S['cell']), Paragraph(_mins('total_minutes'), S['cell_r']),
+                 Paragraph('上课时长', S['cell']), Paragraph(_mins('class_minutes'), S['cell_r'])],
+                [Paragraph('借用时长', S['cell']), Paragraph(_mins('borrow_minutes'), S['cell_r']),
+                 Paragraph('考试时长', S['cell']), Paragraph(_mins('exam_minutes'), S['cell_r'])],
+            ]
+            schedule_tbl = Table(schedule_rows, colWidths=[content_w * 0.25] * 4, repeatRows=1)
+            schedule_tbl.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, 0), HEAD_BG),
+                ('LINEBELOW', (0, 0), (-1, -1), 0.4, LINE),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('TOPPADDING', (0, 0), (-1, -1), 5), ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+                ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+            ]))
+            story.append(schedule_tbl)
+            story.append(Paragraph('使用率为使用教室数 / 可用教室数，不是时段利用率；连续 2 个时段计 2 节；'
+                                   '时长按实际时段逐教室累计，多教室并行使用分别累计。', S['note']))
+        else:
+            story.append(Paragraph('所选日期暂无已导入排课数据', S['body']))
 
     doc.build(story)
     return buf.getvalue()

@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """东华大学多媒体教室运维系统 · 图形化安装程序
 
-双击运行（会自动请求管理员权限），可选择安装目录与端口，一键完成：
+双击运行即可，默认安装到当前用户目录，安装过程不会弹出管理员授权（UAC）提示：
 停止旧实例 -> 复制程序 -> 写端口/访问范围配置 -> 注册开机自启 -> 按需放行私网防火墙 -> 启动服务。
-默认仅本机访问；勾选「允许局域网访问」后才监听 0.0.0.0 并放行专用网络。
+默认仅本机访问；勾选「允许局域网访问」后才监听 0.0.0.0，防火墙放行需以管理员身份运行。
 不依赖 cmd 批处理与 PowerShell 脚本，避免系统策略拦截。
 
 命令行模式（供排查/自动化）：
@@ -47,16 +47,6 @@ def _read_build_info():
         return '0.0.0', '', ''
 
 
-def _read_license_info():
-    """读取随包通用授权信息，用于安装完成提示（不参与校验）。"""
-    try:
-        with open(_bundled_file(LICENSE_NAME), 'r', encoding='utf-8') as f:
-            d = json.load(f)
-        return d
-    except Exception:
-        return {}
-
-
 APP_VERSION, BUILD_TIME, BUILD_NOTES = _read_build_info()
 TASK_NAME = 'DHU-Ops-Server'
 EXE_NAME = 'dhu-ops-server.exe'
@@ -64,12 +54,26 @@ LAUNCHER_NAME = 'DHU-Ops-Launcher.exe'
 ICON_NAME = 'dhu-ops.ico'
 LICENSE_NAME = 'license.json'
 SHORTCUT_NAME = APP_TITLE
-DEFAULT_DIR = r'C:\dhu-ops'
+
+
+def _default_install_dir():
+    """默认安装目录：当前用户可写，安装时无需管理员权限（不触发 UAC）。"""
+    base = os.environ.get('LOCALAPPDATA')
+    if not base:
+        base = os.path.join(os.path.expanduser('~'), 'AppData', 'Local')
+    return os.path.join(base, 'DHU-Ops')
+
+
+DEFAULT_DIR = _default_install_dir()
 DEFAULT_PORT = 8420
 DATA_DIR = os.path.join(os.environ.get('ProgramData', r'C:\ProgramData'), 'DHU-Ops')
 RULE_PORT = 'DHU-Ops-Port'
 RULE_PROG = 'DHU-Ops-Program'
 RULE_OLD = 'DHU-Ops-8420'
+RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
+RUN_VALUE = 'DHU-Ops-Launcher'
+SETUP_KEY = r'Software\DHU-Ops\Setup'
+LEGACY_DIR = r'C:\dhu-ops'
 NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 MUTEX_NAME = 'DHU-Ops-Setup-SingleInstance'
 _mutex_handle = None
@@ -154,6 +158,138 @@ def wait_http(port, timeout=25):
     return False
 
 
+def health_info(port, timeout=1.5):
+    """探测本机服务健康状态，返回 /api/health 的 JSON；未运行返回 None。"""
+    try:
+        url = 'http://127.0.0.1:%d/api/health' % int(port)
+        r = urllib.request.urlopen(url, timeout=timeout)
+        if r.status == 200:
+            return json.loads(r.read().decode('utf-8', 'ignore'))
+    except Exception:
+        pass
+    return None
+
+
+def _run_launcher_dir():
+    """从 HKCU 自启项解析上次安装的启动器目录。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as k:
+            cmd, _ = winreg.QueryValueEx(k, RUN_VALUE)
+        cmd = str(cmd).strip()
+        if cmd.startswith('"'):
+            end = cmd.find('"', 1)
+            return os.path.dirname(cmd[1:end]) if end > 0 else ''
+        first = cmd.split(' ')[0]
+        return os.path.dirname(first) if first else ''
+    except Exception:
+        return ''
+
+
+def read_setup_record():
+    """读取上次安装记录（HKCU），没有则返回空字典。"""
+    out = {}
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, SETUP_KEY, 0, winreg.KEY_READ) as k:
+            for name in ('InstallDir', 'Port', 'AllowLan', 'Autostart'):
+                try:
+                    out[name] = winreg.QueryValueEx(k, name)[0]
+                except FileNotFoundError:
+                    pass
+    except Exception:
+        pass
+    return out
+
+
+def write_setup_record(target, port, allow_lan, autostart):
+    """记录本次安装选择，供下次打开安装程序时回填。"""
+    try:
+        import winreg
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, SETUP_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, 'InstallDir', 0, winreg.REG_SZ, target)
+            winreg.SetValueEx(k, 'Port', 0, winreg.REG_SZ, str(port))
+            winreg.SetValueEx(k, 'AllowLan', 0, winreg.REG_DWORD, 1 if allow_lan else 0)
+            winreg.SetValueEx(k, 'Autostart', 0, winreg.REG_DWORD, 1 if autostart else 0)
+    except Exception:
+        pass
+
+
+def detect_install():
+    """探测本机是否已安装，返回目录、端口、访问范围、版本与运行状态。"""
+    rec = read_setup_record()
+    cands = []
+    if rec.get('InstallDir'):
+        cands.append(str(rec['InstallDir']))
+    rd = _run_launcher_dir()
+    if rd:
+        cands.append(rd)
+    cands += [DEFAULT_DIR, LEGACY_DIR]
+    target = ''
+    for d in cands:
+        if d and os.path.exists(os.path.join(d, EXE_NAME)):
+            target = os.path.normpath(d)
+            break
+    missing = False
+    if not target and rec.get('InstallDir'):
+        target = os.path.normpath(str(rec['InstallDir']))
+        missing = True
+    info = {'installed': bool(target) and not missing, 'dir': target, 'missing': missing,
+            'port': None, 'allow_lan': None, 'autostart': False, 'version': '',
+            'running': False, 'health': None}
+    if not target:
+        return info
+    try:
+        with open(os.path.join(target, 'port.txt'), 'r') as f:
+            info['port'] = int(f.read().strip().lstrip('\ufeff'))
+    except Exception:
+        try:
+            info['port'] = int(rec.get('Port') or 0) or None
+        except Exception:
+            info['port'] = None
+    try:
+        with open(os.path.join(target, 'access.txt'), 'r', encoding='utf-8-sig') as f:
+            info['allow_lan'] = f.read().strip().lower() == 'lan'
+    except Exception:
+        if 'AllowLan' in rec:
+            info['allow_lan'] = bool(rec['AllowLan'])
+    info['autostart'] = bool(rd)
+    try:
+        with open(os.path.join(target, 'version.json'), 'r', encoding='utf-8-sig') as f:
+            info['version'] = json.load(f).get('version', '')
+    except Exception:
+        pass
+    if info['port']:
+        info['health'] = health_info(info['port'])
+        info['running'] = bool(info['health'] and info['health'].get('ok'))
+    return info
+
+
+def start_installed(target, port, log=print):
+    """启动已安装的系统：优先拉起启动器，未就绪再直接启动服务端。"""
+    exe = os.path.join(target, EXE_NAME)
+    launcher = os.path.join(target, LAUNCHER_NAME)
+    if not os.path.exists(exe):
+        log('[错误] 安装目录缺少 %s，请点击「重新安装 / 升级」' % EXE_NAME)
+        return False
+    h = health_info(port)
+    if not (h and h.get('ok')):
+        try:
+            if os.path.exists(launcher):
+                subprocess.Popen([launcher], cwd=target, close_fds=True)
+            else:
+                subprocess.Popen([exe], cwd=target, close_fds=True, creationflags=NO_WINDOW)
+        except Exception as e:
+            log('[错误] 启动失败：%s' % e)
+            return False
+        log('正在启动服务...')
+        if not wait_http(port, timeout=25):
+            log('[错误] 服务在 25 秒内未能访问，请检查端口占用或安全软件拦截')
+            return False
+    log('系统已启动：http://127.0.0.1:%d' % port)
+    return True
+
+
 def stop_old(log=print):
     log('停止旧服务实例...')
     run(['schtasks', '/end', '/tn', TASK_NAME])
@@ -162,13 +298,44 @@ def stop_old(log=print):
 
 
 def stop_system(log=print):
-    """关闭系统：停止任务与服务进程，并禁用开机自启（再次「开始安装」会自动恢复）。"""
+    """关闭系统：停止任务与服务进程，并取消开机自启（再次「开始安装」会自动恢复）。"""
     log('正在关闭系统服务...')
     run(['schtasks', '/end', '/tn', TASK_NAME])
     time.sleep(1)
     run(['taskkill', '/f', '/im', EXE_NAME])
     run(['schtasks', '/change', '/tn', TASK_NAME, '/disable'])
+    set_autostart(None, False, log)
     return True
+
+
+def set_autostart(target, enable, log=print):
+    """用当前用户注册表 Run 项控制「登录后自动启动并最小化到托盘」。
+
+    enable=True 时写入指向启动器 --tray 的启动项；False 时删除该项。
+    target 为安装目录（关闭时可不传）。
+    """
+    try:
+        import winreg
+    except Exception:
+        log('[提醒] 当前系统不支持注册表自启设置，已跳过')
+        return
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if enable:
+                if not target:
+                    log('[提醒] 缺少安装目录，无法写入自启项')
+                    return
+                cmd = '"%s" --tray' % os.path.join(target, LAUNCHER_NAME)
+                winreg.SetValueEx(k, RUN_VALUE, 0, winreg.REG_SZ, cmd)
+                log('已设置登录后自动启动（最小化到右下角托盘）')
+            else:
+                try:
+                    winreg.DeleteValue(k, RUN_VALUE)
+                    log('已取消开机自动启动')
+                except FileNotFoundError:
+                    pass
+    except Exception as e:
+        log('[提醒] 设置开机自启失败：%s' % e)
 
 
 ROLLBACK_BAT = '''@echo off
@@ -242,12 +409,34 @@ def public_shortcut_paths():
             os.path.join(startmenu, SHORTCUT_NAME + '.lnk')]
 
 
+def _known_folder(csidl, fallback):
+    """读取当前用户的系统文件夹（桌面/开始菜单），兼容 OneDrive 等重定向。"""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buf) == 0 and buf.value:
+            return buf.value
+    except Exception:
+        pass
+    return fallback
+
+
+def user_shortcut_paths():
+    """当前用户桌面与开始菜单下的快捷方式路径：写入这些位置不需要管理员权限。"""
+    home = os.path.expanduser('~')
+    desktop = _known_folder(0x0010, os.path.join(home, 'Desktop'))  # CSIDL_DESKTOPDIRECTORY
+    programs = _known_folder(0x0002, os.path.join(  # CSIDL_PROGRAMS
+        os.environ.get('APPDATA', ''), 'Microsoft', 'Windows', 'Start Menu', 'Programs'))
+    return [os.path.join(desktop, SHORTCUT_NAME + '.lnk'),
+            os.path.join(programs, SHORTCUT_NAME + '.lnk')]
+
+
 def _ps_str(text):
     return "'" + text.replace("'", "''") + "'"
 
 
 def create_shortcuts(target, log=print):
-    """在公共桌面与开始菜单创建「一键打开」快捷方式（指向启动器）。"""
+    """在当前用户桌面与开始菜单创建「一键打开」快捷方式（指向启动器）。"""
     launcher = os.path.join(target, LAUNCHER_NAME)
     if not os.path.exists(launcher):
         log('[提醒] 安装目录缺少启动器，跳过快捷方式创建')
@@ -257,7 +446,7 @@ def create_shortcuts(target, log=print):
         icon = launcher
     lines = ['$ErrorActionPreference = "Stop"',
              '$w = New-Object -ComObject WScript.Shell']
-    links = public_shortcut_paths()
+    links = user_shortcut_paths()
     for lnk in links:
         lines.append('$s = $w.CreateShortcut(%s)' % _ps_str(lnk))
         lines.append('$s.TargetPath = %s' % _ps_str(launcher))
@@ -278,7 +467,8 @@ def create_shortcuts(target, log=print):
 
 
 def remove_shortcuts(log=print):
-    for lnk in public_shortcut_paths():
+    # 当前用户快捷方式 + 旧版本可能创建的公共快捷方式，一并清理
+    for lnk in user_shortcut_paths() + public_shortcut_paths():
         try:
             if os.path.exists(lnk):
                 os.remove(lnk)
@@ -319,78 +509,115 @@ def default_allow_lan(target=DEFAULT_DIR):
     return os.path.exists(os.path.join(DATA_DIR, 'dhu_ops.db'))
 
 
-def install(target, port, allow_lan=False, log=print):
-    """执行安装，返回 True/False。allow_lan=False 时服务仅监听 127.0.0.1。"""
+def install(target, port, allow_lan=False, autostart=True, log=print):
+    """执行安装，返回 True/False。allow_lan=False 时服务仅监听 127.0.0.1。
+
+    autostart=True 时注册当前用户登录自启（启动器 --tray，最小化到右下角托盘）。
+    安装目录、数据目录、快捷方式、自启项均为当前用户级操作，正常安装不触发 UAC 提权。
+    """
     src = bundled_exe()
     if not os.path.exists(src):
         log('[错误] 安装包内缺少 %s' % EXE_NAME)
         return False
 
+    admin = is_admin()
+    if not admin:
+        log('当前为标准用户权限：安装目录与快捷方式均为当前用户级，无需管理员授权。')
 
     stop_old(log)
 
     log('安装版本：v%s' % APP_VERSION)
     log('复制程序到 %s' % target)
-    os.makedirs(target, exist_ok=True)
-    snapshot_current(target, log)
-    dst = os.path.join(target, EXE_NAME)
-    shutil.copy2(src, dst)
-    copy_launcher(target, log)
-    write_version_tools(target, log)
-    with open(os.path.join(target, 'port.txt'), 'w') as f:
-        f.write(str(port))
-    # 访问范围写入程序目录：服务端启动时据此决定监听 0.0.0.0 还是 127.0.0.1
-    with open(os.path.join(target, 'access.txt'), 'w', encoding='utf-8') as f:
-        f.write('lan\n' if allow_lan else 'local\n')
-    os.makedirs(DATA_DIR, exist_ok=True)
-    # 首次安装复制随包通用授权；已有授权（试用/正式）一律不覆盖，避免升级时改掉客户授权
+    try:
+        os.makedirs(target, exist_ok=True)
+        snapshot_current(target, log)
+        dst = os.path.join(target, EXE_NAME)
+        shutil.copy2(src, dst)
+        copy_launcher(target, log)
+        write_version_tools(target, log)
+        with open(os.path.join(target, 'port.txt'), 'w') as f:
+            f.write(str(port))
+        # 访问范围写入程序目录：服务端启动时据此决定监听 0.0.0.0 还是 127.0.0.1
+        with open(os.path.join(target, 'access.txt'), 'w', encoding='utf-8') as f:
+            f.write('lan\n' if allow_lan else 'local\n')
+    except Exception as e:
+        log('[错误] 写入安装目录失败：%s' % e)
+        log('请选择当前用户可写的目录（默认 %s）后重试。' % DEFAULT_DIR)
+        return False
+
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+    except Exception as e:
+        log('[错误] 无法创建数据目录 %s：%s' % (DATA_DIR, e))
+        return False
+    # 首次安装复制随包授权文件；已有授权（试用/正式）一律不覆盖，避免升级时改掉客户授权
     lic_src = _bundled_file(LICENSE_NAME)
     lic_dst = os.path.join(DATA_DIR, LICENSE_NAME)
-    if os.path.exists(lic_dst):
-        log('检测到已有授权文件，保留不覆盖：%s' % lic_dst)
-    elif os.path.exists(lic_src):
-        shutil.copy2(lic_src, lic_dst)
-        log('已安装通用授权：%s（换机/重装不会续期，到期后凭机器码签发正式授权）' % lic_dst)
-    else:
-        log('[提醒] 安装包内未找到通用授权，首次启动将进入无授权只读状态')
-    # 授权本机用户读写数据目录：计划任务未运行时，启动器可直接拉起服务端
-    run(['icacls', DATA_DIR, '/grant', '*S-1-5-32-545:(OI)(CI)M'])
+    try:
+        if os.path.exists(lic_dst):
+            try:
+                with open(lic_dst, 'r', encoding='utf-8') as f:
+                    json.load(f)
+                log('检测到已有授权文件，保留不覆盖')
+            except Exception:
+                if os.path.exists(lic_src):
+                    shutil.copy2(lic_src, lic_dst)
+                    log('[提醒] 已有授权文件无法解析，已用随包授权覆盖')
+                else:
+                    log('[提醒] 已有授权文件无法解析，且安装包内缺少授权文件')
+        elif os.path.exists(lic_src):
+            shutil.copy2(lic_src, lic_dst)
+            log('已准备授权文件：%s' % lic_dst)
+        else:
+            log('[错误] 安装包内缺少授权文件，请使用带通用授权的安装包')
+    except Exception as e:
+        log('[错误] 授权文件写入失败：%s（服务端将回退使用内置授权）' % e)
+    if admin:
+        # 授权所有本机用户读写数据目录：服务未运行时，启动器可直接拉起服务端
+        run(['icacls', DATA_DIR, '/grant', '*S-1-5-32-545:(OI)(CI)M'])
 
-    log('注册开机自启任务（%s）' % TASK_NAME)
-    code, out = run(['schtasks', '/create', '/f', '/tn', TASK_NAME, '/tr', '"%s"' % dst,
-                     '/sc', 'onstart', '/ru', 'SYSTEM', '/rl', 'HIGHEST'])
-    if code != 0:
-        log('[提醒] 计划任务注册失败（%s），将改为直接启动服务端' % out)
+    # 清理旧版遗留的 SYSTEM 开机任务，统一改由「登录后启动 + 托盘」接管
+    if admin:
+        run(['schtasks', '/delete', '/f', '/tn', TASK_NAME])
+    elif run(['schtasks', '/query', '/tn', TASK_NAME])[0] == 0:
+        log('[提醒] 检测到旧版系统服务（计划任务 %s），移除需要管理员权限；\n'
+            '如端口被它占用导致打不开，请右键安装程序选择「以管理员身份运行」再执行一次。' % TASK_NAME)
+    set_autostart(target, autostart, log)
 
     log('配置防火墙（%s）' % ('放行私网 TCP %d' % port if allow_lan else '不开放入站'))
-    for name in (RULE_OLD, RULE_PORT, RULE_PROG):
-        run(['netsh', 'advfirewall', 'firewall', 'delete', 'rule', 'name=' + name])
-    if allow_lan:
-        # 只放行专用网络、且仅限本地子网，避免把服务暴露到公共网络
-        run(['netsh', 'advfirewall', 'firewall', 'add', 'rule', 'name=' + RULE_PORT,
-             'dir=in', 'action=allow', 'protocol=TCP', 'localport=%d' % port,
-             'profile=private', 'remoteip=LocalSubnet'])
-        run(['netsh', 'advfirewall', 'firewall', 'add', 'rule', 'name=' + RULE_PROG,
-             'dir=in', 'action=allow', 'program=%s' % dst,
-             'profile=private', 'remoteip=LocalSubnet'])
+    if admin:
+        for name in (RULE_OLD, RULE_PORT, RULE_PROG):
+            run(['netsh', 'advfirewall', 'firewall', 'delete', 'rule', 'name=' + name])
+        if allow_lan:
+            # 只放行专用网络、且仅限本地子网，避免把服务暴露到公共网络
+            run(['netsh', 'advfirewall', 'firewall', 'add', 'rule', 'name=' + RULE_PORT,
+                 'dir=in', 'action=allow', 'protocol=TCP', 'localport=%d' % port,
+                 'profile=private', 'remoteip=LocalSubnet'])
+            run(['netsh', 'advfirewall', 'firewall', 'add', 'rule', 'name=' + RULE_PROG,
+                 'dir=in', 'action=allow', 'program=%s' % dst,
+                 'profile=private', 'remoteip=LocalSubnet'])
+    elif allow_lan:
+        log('[提醒] 标准用户权限无法修改防火墙；若同事打不开页面，'
+            '请右键安装程序选择「以管理员身份运行」再安装一次。')
 
     log('启动服务...')
-    code, out = run(['schtasks', '/run', '/tn', TASK_NAME])
-    if code != 0:
-        log('[提醒] 计划任务启动失败（%s），将直接启动服务端' % out)
+    try:
+        subprocess.Popen([dst], cwd=target, close_fds=True, creationflags=NO_WINDOW)
+    except Exception as e:
+        log('[错误] 启动服务端失败：%s' % e)
     log('创建桌面与开始菜单快捷方式...')
     create_shortcuts(target, log)
-    # 第一轮：等待计划任务拉起的服务（最多 15 秒）
-    ok = wait_http(port, timeout=15)
-    if not ok:
-        # 兜底：计划任务可能因权限/任务计划服务等原因未拉起，直接启动 exe
-        log('[提醒] 计划任务未拉起服务，尝试直接启动服务端...')
-        try:
-            subprocess.Popen([dst], cwd=target, close_fds=True, creationflags=NO_WINDOW)
-        except Exception as e:
-            log('[错误] 直接启动服务端失败：%s' % e)
-        ok = wait_http(port, timeout=25)
+    # 勾选开机自启时，同时拉起托盘启动器，让右下角立即出现图标
+    if autostart:
+        launcher = os.path.join(target, LAUNCHER_NAME)
+        if os.path.exists(launcher):
+            try:
+                subprocess.Popen([launcher, '--tray'], cwd=target, close_fds=True)
+            except Exception as e:
+                log('[提醒] 托盘启动器启动失败：%s' % e)
+    ok = wait_http(port, timeout=25)
     if ok:
+        write_setup_record(target, port, allow_lan, autostart)
         log('服务已启动：http://127.0.0.1:%d' % port)
     else:
         log('[错误] 服务在 40 秒内未能访问，请检查端口占用、安全软件拦截，'
@@ -400,13 +627,15 @@ def install(target, port, allow_lan=False, log=print):
 
 def uninstall(target, remove_data, log=print):
     log('停止并移除开机自启任务...')
-    run(['schtasks', '/end', '/tn', TASK_NAME])
-    run(['schtasks', '/delete', '/f', '/tn', TASK_NAME])
+    if is_admin():
+        run(['schtasks', '/end', '/tn', TASK_NAME])
+        run(['schtasks', '/delete', '/f', '/tn', TASK_NAME])
     run(['taskkill', '/f', '/im', EXE_NAME])
 
     log('移除防火墙规则...')
-    for name in (RULE_OLD, RULE_PORT, RULE_PROG):
-        run(['netsh', 'advfirewall', 'firewall', 'delete', 'rule', 'name=' + name])
+    if is_admin():
+        for name in (RULE_OLD, RULE_PORT, RULE_PROG):
+            run(['netsh', 'advfirewall', 'firewall', 'delete', 'rule', 'name=' + name])
 
     log('移除桌面与开始菜单快捷方式...')
     remove_shortcuts(log)
@@ -466,12 +695,12 @@ def setup_tray(root, on_open, on_quit):
 def cli_selftest():
     print('=== 环境自检 ===')
     print('安装包版本 : v%s（构建于 %s）' % (APP_VERSION, BUILD_TIME or '未知'))
-    print('管理员权限 :', '是' if is_admin() else '否（请右键以管理员身份运行）')
+    print('管理员权限 :', '是' if is_admin() else '否（标准用户安装，不修改防火墙/旧任务）')
     print('随包 exe   :', bundled_exe(), '存在' if os.path.exists(bundled_exe()) else '缺失')
     lc = _bundled_file(LAUNCHER_NAME)
     print('随包启动器 :', lc, '存在' if os.path.exists(lc) else '缺失')
     print('图标文件   :', '存在' if os.path.exists(_bundled_file(ICON_NAME)) else '缺失')
-    print('快捷方式   :', '、'.join(public_shortcut_paths()))
+    print('快捷方式   :', '、'.join(user_shortcut_paths()))
     print('默认目录   :', DEFAULT_DIR)
     print('默认端口   :', DEFAULT_PORT, '可用' if port_is_free(DEFAULT_PORT)[0] else '被占用')
     print('本机 IP    :', ', '.join(local_ips()) or '未获取到')
@@ -517,9 +746,13 @@ def main():
         else:
             allow_lan = default_allow_lan(target)
         if not is_admin():
-            print('需要管理员权限')
-            return 1
-        return 0 if install(target, port, allow_lan) else 1
+            print('[提示] 标准用户权限：安装到当前用户目录，不修改防火墙与旧版系统任务')
+        # 第四个可选参数：autostart/no；缺省开启登录自启
+        if len(sys.argv) > i + 4:
+            autostart = sys.argv[i + 4].strip().lower() in ('auto', '1', 'true', 'yes', 'on')
+        else:
+            autostart = True
+        return 0 if install(target, port, allow_lan, autostart) else 1
 
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox, scrolledtext
@@ -536,14 +769,12 @@ def main():
         r.destroy()
         return 0
 
-    if not is_admin():
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror(APP_TITLE, '未获得管理员权限。\n请右键点击安装程序，选择「以管理员身份运行」。')
-        return 1
-
     root = tk.Tk()
-    root.title(APP_TITLE + ' v' + APP_VERSION + ' · 安装')
+    info = detect_install()
+    installed = bool(info['installed'])
+    state = {'installed': installed, 'dir': info['dir'] or DEFAULT_DIR,
+             'port': info['port'] or DEFAULT_PORT}
+    root.title(APP_TITLE + ' v' + APP_VERSION + (' · 已安装' if installed else ' · 安装'))
     root.geometry('660x540')
     root.minsize(620, 500)
 
@@ -554,14 +785,26 @@ def main():
         pass
 
     tk.Label(root, text=APP_TITLE, font=('Microsoft YaHei', 15, 'bold')).pack(pady=(14, 2))
-    tk.Label(root, text='当前版本 v' + APP_VERSION + ' · 选择安装目录与服务端口，点击「开始安装」即可完成部署',
-             fg='#666').pack()
+    if installed:
+        status_txt = '已安装 v%s · %s · %s' % (info['version'] or '未知', info['dir'],
+                                              '运行中' if info['running'] else '已停止')
+        sub_txt = '当前版本 v%s · 已检测到本机安装，点击「开始启动」直接运行；需要覆盖安装或升级时再点「重新安装 / 升级」' % APP_VERSION
+    elif info['missing']:
+        status_txt = '安装记录存在，但目录已不存在：%s' % info['dir']
+        sub_txt = '当前版本 v%s · 请重新选择目录并安装' % APP_VERSION
+    else:
+        status_txt = ''
+        sub_txt = '当前版本 v%s · 选择安装目录与服务端口，点击「开始安装」即可完成部署' % APP_VERSION
+    if status_txt:
+        tk.Label(root, text=status_txt, fg='#1677ff').pack()
+    status_var = tk.StringVar(value=sub_txt)
+    tk.Label(root, textvariable=status_var, fg='#666').pack()
 
     form = tk.Frame(root)
     form.pack(fill='x', padx=18, pady=12)
 
     tk.Label(form, text='安装目录').grid(row=0, column=0, sticky='w', pady=6)
-    dir_var = tk.StringVar(value=DEFAULT_DIR)
+    dir_var = tk.StringVar(value=state['dir'])
     dir_entry = ttk.Entry(form, textvariable=dir_var, width=52)
     dir_entry.grid(row=0, column=1, sticky='we', padx=8)
 
@@ -573,21 +816,30 @@ def main():
     ttk.Button(form, text='浏览...', command=browse).grid(row=0, column=2)
 
     tk.Label(form, text='服务端口').grid(row=1, column=0, sticky='w', pady=6)
-    port_var = tk.StringVar(value=str(DEFAULT_PORT))
+    port_var = tk.StringVar(value=str(state['port']))
     port_entry = ttk.Entry(form, textvariable=port_var, width=16)
     port_entry.grid(row=1, column=1, sticky='w', padx=8)
     port_hint = tk.Label(form, text='1024-65535，安装前会自动检测是否被占用', fg='#888')
     port_hint.grid(row=1, column=1, sticky='e', padx=8)
 
-    lan_var = tk.BooleanVar(value=default_allow_lan(dir_var.get().strip() or DEFAULT_DIR))
+    lan_default = info['allow_lan'] if (installed and info['allow_lan'] is not None) \
+        else default_allow_lan(dir_var.get().strip() or DEFAULT_DIR)
+    lan_var = tk.BooleanVar(value=lan_default)
     ttk.Checkbutton(form, text='允许局域网访问（同事可通过本机 IP 访问；仅放行专用网络）',
                     variable=lan_var).grid(row=2, column=0, columnspan=3, sticky='w', pady=4)
+
+    autostart_var = tk.BooleanVar(value=info['autostart'] if installed else True)
+    ttk.Checkbutton(form, text='开机自动启动（登录后自动运行，并最小化到右下角状态栏托盘）',
+                    variable=autostart_var).grid(row=3, column=0, columnspan=3, sticky='w', pady=4)
     form.columnconfigure(1, weight=1)
 
     btns = tk.Frame(root)
     btns.pack(fill='x', padx=18)
-    install_btn = ttk.Button(btns, text='开始安装')
+    install_btn = ttk.Button(btns, text=('开始启动' if installed else '开始安装'))
     install_btn.pack(side='left')
+    reinstall_btn = ttk.Button(btns, text='重新安装 / 升级',
+                               state=('normal' if installed else 'disabled'))
+    reinstall_btn.pack(side='left', padx=8)
 
     def open_system():
         target = dir_var.get().strip().strip('"') or DEFAULT_DIR
@@ -600,7 +852,9 @@ def main():
                 pass
         webbrowser.open('http://127.0.0.1:%s' % port_var.get())
 
-    open_btn = ttk.Button(btns, text='打开系统', state='disabled', command=open_system)
+    open_btn = ttk.Button(btns, text='打开系统',
+                          state=('normal' if (installed and info['running']) else 'disabled'),
+                          command=open_system)
     open_btn.pack(side='left', padx=8)
     close_btn = ttk.Button(btns, text='关闭系统')
     close_btn.pack(side='right', padx=8)
@@ -630,8 +884,8 @@ def main():
             return None
         return p
 
-    def worker(target, port, allow_lan):
-        ok = install(target, port, allow_lan, log)
+    def worker(target, port, allow_lan, autostart):
+        ok = install(target, port, allow_lan, autostart, log)
         def done():
             install_btn.configure(state='normal')
             if ok:
@@ -639,19 +893,21 @@ def main():
                 if allow_lan:
                     for ip in local_ips():
                         msg += '\n局域网访问：http://%s:%d' % (ip, port)
-                    msg += '\n（已放行专用网络与本地子网）'
+                    msg += ('\n（已放行专用网络与本地子网）' if is_admin()
+                            else '\n（未修改防火墙；同事访问失败时请以管理员身份重新安装）')
                 else:
                     msg += '\n当前仅本机可访问；如需同事访问，请重新安装并勾选「允许局域网访问」。'
-                lic = _read_license_info()
-                if lic.get('expires'):
-                    msg += ('\n\n通用授权：%s / %s / %s 用户\n到期：%s（换机或重装不会续期）'
-                            % (lic.get('org') or '东华大学', lic.get('edition') or '标准版',
-                               lic.get('max_users') or 20, lic.get('expires')))
                 msg += ('\n\n初始管理员密码（一次性）：\n%s\n首次登录必须修改密码，修改成功后该文件自动删除。'
                         % os.path.join(DATA_DIR, '初始管理员密码.txt'))
                 msg += '\n数据库：%s' % os.path.join(DATA_DIR, 'dhu_ops.db')
                 msg += '\n\n桌面已生成「%s」图标，双击即可直接打开系统。' % SHORTCUT_NAME
+                msg += ('\n已设置开机自启：以后登录电脑会自动运行，并最小化到右下角状态栏托盘。'
+                        if autostart else '\n未设置开机自启：下次使用请双击桌面图标启动。')
                 open_btn.configure(state='normal')
+                state.update({'installed': True, 'dir': target, 'port': port})
+                install_btn.configure(text='开始启动')
+                reinstall_btn.configure(state='normal')
+                status_var.set('已安装 v%s · %s · 运行中' % (APP_VERSION, target))
                 messagebox.showinfo(APP_TITLE, msg)
             else:
                 messagebox.showerror(APP_TITLE, '安装未完成，请查看下方日志。')
@@ -667,13 +923,18 @@ def main():
             return
         free, _ = port_is_free(port)
         if not free:
+            h = health_info(port)
+            if h and h.get('ok'):
+                if not messagebox.askyesno(APP_TITLE,
+                                           '端口 %d 上已有本系统在运行，重新安装会先停止它。\n是否继续？' % port):
+                    return
             # 可能是旧实例占着端口，提示后仍可继续（安装会先停旧实例）
-            if not messagebox.askyesno(APP_TITLE,
-                                       '端口 %d 当前被占用，可能是旧版本正在运行。\n'
-                                       '继续安装会先停止旧实例，是否继续？' % port):
+            elif not messagebox.askyesno(APP_TITLE,
+                                         '端口 %d 当前被占用，可能是旧版本正在运行。\n'
+                                         '继续安装会先停止旧实例，是否继续？' % port):
                 return
         install_btn.configure(state='disabled')
-        threading.Thread(target=worker, args=(target, port, bool(lan_var.get())), daemon=True).start()
+        threading.Thread(target=worker, args=(target, port, bool(lan_var.get()), bool(autostart_var.get())), daemon=True).start()
 
     def do_uninstall():
         target = dir_var.get().strip().strip('"') or DEFAULT_DIR
@@ -684,12 +945,42 @@ def main():
         uninstall(target, remove_data, log)
         messagebox.showinfo(APP_TITLE, '卸载完成。')
 
-    install_btn.configure(command=do_install)
+    def primary_action():
+        if not state['installed']:
+            do_install()
+            return
+        target, port = state['dir'], state['port']
+        install_btn.configure(state='disabled')
+
+        def work():
+            ok = start_installed(target, port, log)
+
+            def fin():
+                install_btn.configure(state='normal')
+                if ok:
+                    open_btn.configure(state='normal')
+                    status_var.set('已安装 v%s · %s · 运行中' % (APP_VERSION, target))
+                    open_system()
+                else:
+                    messagebox.showerror(APP_TITLE, '启动失败，请查看下方日志。')
+            root.after(0, fin)
+        threading.Thread(target=work, daemon=True).start()
+
+    def reinstall_action():
+        if state['installed'] and not messagebox.askyesno(
+                APP_TITLE,
+                '将重新安装 / 覆盖升级到 v%s。\n\n'
+                '安装过程会短暂停止当前服务，运维数据保留。\n是否继续？' % APP_VERSION):
+            return
+        do_install()
+
+    install_btn.configure(command=primary_action)
+    reinstall_btn.configure(command=reinstall_action)
 
     def do_close_system():
         if not messagebox.askyesno(APP_TITLE,
                                    '确定关闭系统？\n\n将停止服务、关闭本窗口，并暂停开机自启。\n'
-                                   '需要再次使用时，运行安装程序点「开始安装」即可恢复。'):
+                                   '需要再次使用时，运行安装程序点「开始启动」即可恢复。'):
             return
         log('正在关闭系统服务...')
         stop_system(log)

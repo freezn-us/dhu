@@ -62,7 +62,7 @@ $LicCfg = Get-Content $LicCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $LicCfg.org -or -not $LicCfg.edition -or -not $LicCfg.max_users) {
     throw 'release_license.json 必须包含 org / edition / max_users'
 }
-$LicExpires = (Get-Date).AddYears(1).ToString('yyyy-MM-dd')
+$LicExpires = (Get-Date).AddMonths(7).ToString('yyyy-MM-dd')
 $LicOut = Join-Path $Root 'build\license\license.json'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LicOut) | Out-Null
 & $PyExe (Join-Path $Root 'tools\make_license.py') --org $LicCfg.org --machine '*' `
@@ -112,6 +112,7 @@ try {
         --distpath $Dist --workpath (Join-Path $env:TEMP 'dhu_build_server') --specpath $Dist `
         --additional-hooks-dir "$Root\tools\pyi_hooks" `
         --add-data "$Root\index.html;." --add-data "$FrontDir;assets" --add-data "$Root\vendor;vendor" `
+        --add-data "$LicOut;." `
         --exclude-module numpy --exclude-module scipy --exclude-module pandas --exclude-module matplotlib `
         --exclude-module tkinter --exclude-module IPython --exclude-module pytest `
         "$Root\server.py" 2>&1 | ForEach-Object { Write-Host $_ }
@@ -125,6 +126,9 @@ try {
         --icon $Icon `
         --version-file (Join-Path $VerResDir 'launcher.txt') `
         --distpath $Dist --workpath (Join-Path $env:TEMP 'dhu_build_launcher') --specpath $Dist `
+        --hidden-import pystray --hidden-import pystray._win32 `
+        --hidden-import PIL.Image --hidden-import PIL.ImageDraw `
+        --exclude-module numpy --exclude-module scipy --exclude-module pandas --exclude-module matplotlib `
         "$Root\launcher.py" 2>&1 | ForEach-Object { Write-Host $_ }
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne 0) { throw '启动器打包失败' }
@@ -132,7 +136,7 @@ try {
     Write-Host '[4/5] 打包安装程序 DHU-Ops-Setup.exe ...'
     Remove-Item (Join-Path $Dist 'DHU-Ops-Setup.spec') -ErrorAction SilentlyContinue
     $ErrorActionPreference = 'Continue'
-    & $PyExe -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin --name DHU-Ops-Setup `
+    & $PyExe -m PyInstaller --noconfirm --clean --onefile --windowed --name DHU-Ops-Setup `
         --icon $Icon `
         --version-file (Join-Path $VerResDir 'setup.txt') `
         --distpath $Dist --workpath (Join-Path $env:TEMP 'dhu_build_setup') --specpath $Dist `
@@ -146,6 +150,15 @@ try {
         "$Root\installer_gui.py" 2>&1 | ForEach-Object { Write-Host $_ }
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -ne 0) { throw '安装程序打包失败' }
+
+    # ---------- 3.5 数字签名（存在 codesign 证书即签名，否则跳过）----------
+    $SignScript = Join-Path $Root 'tools\sign_exes.ps1'
+    if (Test-Path $SignScript) {
+        Write-Host '[签名] 为三个 exe 添加数字签名 ...'
+        $ErrorActionPreference = 'Continue'
+        & $SignScript -Files @((Join-Path $Dist 'dhu-ops-server.exe'), (Join-Path $Dist 'DHU-Ops-Launcher.exe'), (Join-Path $Dist 'DHU-Ops-Setup.exe'))
+        $ErrorActionPreference = 'Stop'
+    }
 } finally {
     Pop-Location
 }
@@ -161,6 +174,8 @@ Copy-Item $LicOut (Join-Path $relDir 'license.json') -Force
 Copy-Item (Join-Path $Root 'release_license.json') (Join-Path $relDir 'release_license.json') -Force
 Copy-Item (Join-Path $Root 'rollback.ps1') (Join-Path $relDir 'rollback.ps1') -Force
 Copy-Item (Join-Path $Root 'build\assets-manifest.json') (Join-Path $relDir 'assets-manifest.json') -Force
+$CerFile = Join-Path $Root 'codesign\DHU-Ops-CodeSign.cer'
+if (Test-Path $CerFile) { Copy-Item $CerFile (Join-Path $relDir 'DHU-Ops-CodeSign.cer') -Force }
 
 # ---------- 5. 组装一键安装包 zip ----------
 Write-Host '[5/5] 组装一键安装包 ...'
@@ -179,6 +194,7 @@ foreach ($f in @('dhu-ops-server.exe', 'DHU-Ops-Launcher.exe', 'DHU-Ops-Setup.ex
 Copy-Item $vf (Join-Path $base 'version.json') -Force
 Copy-Item $LicOut (Join-Path $base 'license.json') -Force
 Copy-Item (Join-Path $Root 'rollback.ps1') (Join-Path $base 'rollback.ps1') -Force
+if (Test-Path $CerFile) { Copy-Item $CerFile (Join-Path $base 'DHU-Ops-CodeSign.cer') -Force }
 
 $bat = @'
 @echo off

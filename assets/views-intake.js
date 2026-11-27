@@ -178,10 +178,10 @@
       var room = S.getState().settings.rooms.filter(function (r) { return r.no === v; })[0];
       if (room) {
         hint.className = 'hint';
-        hint.innerHTML = '✓ ' + U.esc(room.building) + ' ' + U.esc(v) + (room.capacity ? ' · ' + room.capacity + ' 座' : '') + ' · 在教室清单中';
+        hint.innerHTML = '✓ ' + U.esc(room.building) + ' ' + U.esc(v) + (room.capacity ? ' · ' + room.capacity + ' 座' : '') + ' · 在教室档案中';
       } else {
         hint.className = 'hint';
-        hint.innerHTML = '未在教室清单中，将按编号归入 <b>' + U.esc(b) + '</b>；可稍后在「基础配置」补充';
+        hint.innerHTML = '未在教室档案中，将按编号归入 <b>' + U.esc(b) + '</b>；可稍后在「教室/设备档案」补充';
       }
       if (autoEngineer) {
         var allowed = dutyEngineers();

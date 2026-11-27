@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -162,6 +163,14 @@ def api_checks():
     code, login = req('/api/login', data={'name': 'admin', 'pwd': 'admin123'})
     check('login', code == 200 and login.get('token'), code)
     token = login['token']
+    index_html = urllib.request.urlopen('http://127.0.0.1:%d/' % PORT, timeout=3).read().decode('utf-8')
+    check('index injects build cache buster', '__BUILD__' not in index_html and 'views-reports.js?v=' in index_html and 'APP_BUILD_STAMP' in index_html, index_html[:220])
+    idx2 = urllib.request.urlopen('http://127.0.0.1:%d/index.html' % PORT, timeout=3).read().decode('utf-8')
+    check('index.html injects build cache buster', '__BUILD__' not in idx2 and 'views-reports.js?v=' in idx2, idx2[:220])
+    lic_page = urllib.request.urlopen('http://127.0.0.1:%d/license' % PORT, timeout=3).read().decode('utf-8')
+    check('license page served', '授权信息' in lic_page and '/api/license' in lic_page, len(lic_page))
+    lic_local = json.load(urllib.request.urlopen('http://127.0.0.1:%d/api/license' % PORT, timeout=3))
+    check('local license shows machine', bool(lic_local.get('machine')) and not lic_local.get('masked'), lic_local.get('state'))
     check('state requires auth', req('/api/state')[0] == 401)
     with open(P1, 'rb') as f:
         c1 = f.read()
@@ -200,19 +209,109 @@ def api_checks():
     code, dele = req('/api/schedule/day?date=2026-11-01', token, method='DELETE')
     check('delete 200', code == 200, (code, dele))
     check('deleted 404', req('/api/schedule/day?date=2026-11-01', token)[0] == 404)
+    summary_checks(DB_PATH, token)
+
+
+def summary_checks(db_path, token):
+    """用临时库覆盖教室并集、特殊行、考试、缺失日期与分钟兜底。"""
+    slots = [
+        {'start': '08:00', 'end': '08:50', 'minutes': 50},
+        {'start': '09:00', 'end': '09:40', 'minutes': 40},
+        {'start': '10:00', 'end': '10:45'},
+    ]
+    conn = sqlite3.connect(db_path)
+    for date, weekday in [('2026-12-01', '周二'), ('2026-12-03', '周四')]:
+        conn.execute(
+            'INSERT INTO schedule_days (date, weekday, slots_json, source_name, source_sha256, '
+            'imported_at, imported_by, room_count, regular_rooms, class_count, borrow_count, exam_count) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            (date, weekday, json.dumps(slots), 'synthetic.pdf', '0' * 64,
+             '2026-12-01T00:00:00', 'test', 3, 1, 999, 999, 999))
+    rooms = [
+        ('2026-12-01', '松1101', '一教', '1101', 0, 0b011, 0, 0),
+        ('2026-12-01', '松1102', '一教', '1102', 0, 0, 0b010, 0),
+        ('2026-12-01', '体育馆', '其他', '', 1, 0b111, 0b111, 0b111),
+        ('2026-12-03', '松1102', '一教', '1102', 0, 0, 0, 0b100),
+        ('2026-12-03', '松2201', '二教', '2201', 0, 0, 0, 0),
+        ('2026-12-03', '体育馆', '其他', '', 1, 0b111, 0b111, 0),
+    ]
+    for date, name, building, digits, special, cm, bm, em in rooms:
+        conn.execute(
+            'INSERT INTO schedule_rooms (date, name, building, digits, capacity, special, '
+            'class_mask, borrow_mask, exam_mask) VALUES (?,?,?,?,?,?,?,?,?)',
+            (date, name, building, digits, 100, special, cm, bm, em))
+    conn.commit()
+    conn.close()
+    meta_conn = sqlite3.connect(db_path)
+    first_imported_date, last_imported_date, total_imported_days = meta_conn.execute(
+        'SELECT MIN(date), MAX(date), COUNT(*) FROM schedule_days').fetchone()
+    meta_conn.close()
+
+    code, result = req('/api/schedule/days?from=2026-12-01&to=2026-12-03', token)
+    summary = result.get('summary') or {}
+    check('range summary 200/2 imported days', code == 200 and len(result.get('days') or []) == 2, result)
+    check('range selected/imported days inclusive', summary.get('selected_days') == 3 and summary.get('imported_days') == 2, summary)
+    check('available rooms use range union not daily max', summary.get('available_rooms') == 3, summary)
+    check('used rooms include exam and exclude special', summary.get('used_rooms') == 2, summary)
+    check('usage rate one decimal', summary.get('usage_rate') == 66.7, summary)
+    check('continuous slots count as two class periods', summary.get('class_count') == 2, summary)
+    check('special rows excluded from all period counts', summary.get('borrow_count') == 1 and summary.get('exam_count') == 1, summary)
+    check('actual minutes and missing minutes fallback', summary.get('class_minutes') == 90 and summary.get('borrow_minutes') == 40 and summary.get('exam_minutes') == 45, summary)
+    check('total minutes include class borrow exam', summary.get('total_minutes') == 175, summary)
+    check('non-empty summary exposes imported coverage', summary.get('total_imported_days') == total_imported_days and summary.get('first_imported_date') == first_imported_date and summary.get('last_imported_date') == last_imported_date, summary)
+    check('non-empty range nearest date is first imported in range', summary.get('nearest_imported_date') == result['days'][0]['date'], summary)
+    day1 = result['days'][0]
+    check('day rows share range metric definitions', day1.get('available_rooms') == 2 and day1.get('used_rooms') == 2 and day1.get('usage_rate') == 100.0, day1)
+    check('old stored counts are recomputed', day1.get('class_count') == 2 and day1.get('borrow_count') == 1 and day1.get('exam_count') == 0, day1)
+
+    code, day = req('/api/schedule/day?date=2026-12-01', token)
+    check('single day shares recomputed summary', code == 200 and day['summary']['class_count'] == 2 and day['summary']['total_minutes'] == 130, day.get('summary'))
+    check('single day regular/special room counts', day['summary']['regular_rooms'] == 2 and day['summary']['special_rooms'] == 1, day.get('summary'))
+    code, one_day = req('/api/schedule/days?from=2026-12-01&to=2026-12-01', token)
+    check('same range day and days endpoints agree', one_day['summary']['class_minutes'] == day['summary']['class_minutes'] and one_day['summary']['total_minutes'] == day['summary']['total_minutes'], one_day.get('summary'))
+    code, end_day = req('/api/schedule/days?from=2026-12-03&to=2026-12-03', token)
+    check('to date is inclusive', end_day['summary']['imported_days'] == 1 and end_day['summary']['exam_count'] == 1, end_day.get('summary'))
+    code, empty = req('/api/schedule/days?from=2026-12-10&to=2026-12-11', token)
+    check('empty range has no imported data and null rate', empty['summary']['imported_days'] == 0 and empty['summary']['selected_days'] == 2 and empty['summary']['usage_rate'] is None, empty.get('summary'))
+    check('empty range still exposes imported coverage', empty['summary'].get('total_imported_days') == total_imported_days and empty['summary'].get('first_imported_date') == first_imported_date and empty['summary'].get('last_imported_date') == last_imported_date, empty.get('summary'))
+    check('empty range nearest date prefers latest imported before range', empty['summary'].get('nearest_imported_date') == last_imported_date, empty.get('summary'))
+    pdf_checks(summary)
+
+
+def pdf_checks(summary):
+    import report_pdf
+    blob = report_pdf.build_report_pdf({
+        'tx': '2026-12-01 至 2026-12-03', 'days': 3, 'kpi': {},
+        'types': [], 'buildings': [], 'rooms': [], 'statuses': [], 'trend': [],
+        'engineers': [], 'schedule': summary,
+    })
+    check('PDF with schedule generated', blob.startswith(b'%PDF-') and len(blob) > 3000, len(blob))
+    try:
+        import pymupdf
+        doc = pymupdf.open(stream=blob, filetype='pdf')
+        text = ''.join(page.get_text() for page in doc)
+        doc.close()
+        check('PDF contains schedule chapter', '排课使用统计' in text, text[-500:])
+        check('PDF contains schedule metrics', '66.7%' in text and '175' in text, text[-500:])
+    except Exception as ex:
+        check('PDF schedule text readable', False, repr(ex))
 
 
 PORT = free_port()
 TMP_DIR = tempfile.mkdtemp(prefix='dhu_sched_')
+DB_PATH = os.path.join(TMP_DIR, 'dhu_ops.db')
 proc = None
 try:
+    proc = start_server(PORT, DB_PATH, os.path.join(TMP_DIR, 'server.log'))
     if os.path.exists(P1) and os.path.exists(P2):
-        proc = start_server(PORT, os.path.join(TMP_DIR, 'dhu_ops.db'), os.path.join(TMP_DIR, 'server.log'))
         parser_checks()
         api_checks()
     else:
         parser_checks()
-        print('SKIP api checks: sample PDFs not found')
+        print('SKIP sample PDF checks: sample PDFs not found')
+        code, login = req('/api/login', data={'name': 'admin', 'pwd': 'admin123'})
+        check('login for synthetic checks', code == 200 and login.get('token'), code)
+        summary_checks(DB_PATH, login['token'])
 finally:
     if proc:
         proc.kill()
