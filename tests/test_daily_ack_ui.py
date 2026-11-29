@@ -134,7 +134,10 @@ try:
         txt2 = carry.inner_text().replace(' ', '')
         check('确认后待确认降为 1', '待确认1' in txt2, txt2[:100])
         check('确认后已确认升为 1', '已确认1' in txt2, txt2[:100])
-        check('已确认分组显示确认人', '管理员已确认' in txt2 or '张三已确认' in txt2, txt2[:160])
+        # B8/③-a：文案升级为「{确认人} 于 {时间} 已确认（{来源}）」，仍须含确认人且带来源
+        check('已确认分组显示确认人/时间/来源',
+              ('管理员' in txt2 or '张三' in txt2) and '已确认' in txt2 and
+              ('逐条' in txt2 or '批量' in txt2 or '处置带出' in txt2), txt2[:160])
 
         # 详情抽屉：点「查看」应出现处置流水入口
         carry.locator('button', has_text='查看').first.click()

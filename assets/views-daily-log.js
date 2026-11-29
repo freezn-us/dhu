@@ -42,6 +42,7 @@
   ];
 
   var curDate = S.fmtDate(S.nowLocal());
+  var serverDate = '';   // 服务端返回的权威日期：所有「已知悉」提交与按钮判定以它为准（P2）
   var DUTY_KEY = 'dhu_ops_duty_v1';
   var editNo = null, pendingNo = null;
   var qkFilter = 'all';
@@ -726,15 +727,36 @@
 
   // ---------- 遗留未结 · 每日值班确认 ----------
   var carryData = null;
+  var ACK_SOURCE = { manual: '逐条', batch: '批量', from_handling: '处置带出' };
+
+  function ackLabel(i) {
+    var src = ACK_SOURCE[i.ackSource] || i.ackSource || '逐条';
+    var at = (i.ackAt || '').slice(-8);
+    var txt = S.esc(i.ackBy || '') + ' 于 ' + S.esc(at) + ' 已确认（' + S.esc(src) + '）';
+    if (i.late) txt += ' · 管理员补录' + (i.lateReason ? '：' + S.esc(i.lateReason) : '');
+    return txt;
+  }
+
+  function partsTextOf(items) {
+    if (typeof S.partsText === 'function') return S.partsText(items);
+    return (items || []).map(function (p) {
+      return (p.name || '') + ' ×' + (p.qty || 0) + (p.unit || '');
+    }).join('、');
+  }
 
   function loadCarry() {
     var box = document.getElementById('dl-carry');
     if (!box) return;
+    // 拉取前清空缓存：切日期 / 加载失败时不允许沿用旧清单渲染可点击按钮（Q2-3）
+    carryData = null; serverDate = '';
     box.innerHTML = '<div class="pending-bar waiting"><div class="hd">遗留未结 · 正在加载…</div></div>';
     S.dailyAckList(curDate).then(function (d) {
       carryData = d;
+      serverDate = d.date || '';
+      if (d.date && d.date !== curDate) curDate = d.date;   // P2：自动对齐页面日期
       renderCarry(box, d);
     }, function (e) {
+      carryData = null; serverDate = '';
       box.innerHTML = '<div class="pending-bar"><div class="hd">遗留未结清单加载失败：' + S.esc(e.message) + '</div></div>';
     });
   }
@@ -743,7 +765,7 @@
     var items = d.items || [];
     var waiting = items.filter(function (i) { return i.ackState === 'pending'; });
     var done = items.filter(function (i) { return i.ackState === 'confirmed'; });
-    var isToday = curDate === S.fmtDate(S.nowLocal());
+    var isToday = (d.date || curDate) === S.fmtDate(S.nowLocal());
     var h = '<div class="pending-bar waiting"><div class="hd">' + U.icon('clock') +
       '遗留未结 · 未解决事项<span class="n">' + items.length + '</span>' +
       '<span style="margin-left:10px;font-weight:400">待确认 <b style="color:var(--red)">' + waiting.length +
@@ -763,7 +785,7 @@
         '<span class="desc">' + S.esc(i.fault || '') + ' · 已挂账 ' + i.days + ' 天' +
           (i.lastHandling ? ' · 上次：' + S.esc(i.lastHandling) : '') + '</span>' +
         '<span class="tm">' + S.esc(i.unfixedSince) + (i.lastBy ? ' · ' + S.esc(i.lastBy) : '') + '</span>' +
-        (conf ? '<span class="tag">' + S.esc(i.ackBy || '') + ' 已确认</span>'
+        (conf ? '<span class="tag">' + ackLabel(i) + '</span>'
               : (isToday ? '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.ackOne(\'' + S.esc(i.no) + '\')">已知悉</button>' : '')) +
         '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.detail(\'' + S.esc(i.no) + '\')">查看</button>' +
         (isToday ? '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.rehandle(\'' + S.esc(i.no) + '\')">再次填写结果</button>' : '') +
@@ -774,21 +796,42 @@
     box.innerHTML = h;
   }
 
+  function handleAckError(e) {
+    var msg = e.message || '确认失败';
+    if (e.data && e.data.code === 'DATE_MISMATCH' && e.data.serverDate) {
+      serverDate = e.data.serverDate; curDate = e.data.serverDate;
+      msg = '页面日期与服务端不一致，已按服务端日期 ' + e.data.serverDate + ' 对齐，请重新点击「已知悉」';
+    }
+    U.toast(msg, 'err');
+    loadCarry();   // 任何失败都重拉清单，不用陈旧缓存重试
+  }
+
   function ackOne(no) {
-    S.ackDaily([no], curDate).then(function (d) {
+    S.ackDaily([no], serverDate || curDate).then(function (d) {
       U.toast(d.inserted ? '已记录：已知悉' : '今日已确认过', 'ok');
       loadCarry();
-    }, function (e) { U.toast(e.message || '确认失败', 'err'); });
+    }, handleAckError);
   }
 
   function ackAll() {
     var waiting = ((carryData && carryData.items) || []).filter(function (i) { return i.ackState === 'pending'; });
     if (!waiting.length) { U.toast('没有待确认记录', 'warn'); return; }
     if (!window.confirm('将对 ' + waiting.length + ' 条未解决记录逐条登记「已知悉」。\n确认只表示今日已看到并认领，不改变记录状态。是否继续？')) return;
-    S.ackDaily(waiting.map(function (i) { return i.no; }), curDate).then(function (d) {
-      U.toast('已确认 ' + d.inserted + ' 条（重复 ' + d.skipped + ' 条）', 'ok');
+    // Q2-3：逐条提交 + 逐条计数，避免一条状态变更导致整体 400 且零落库
+    var ok = 0, skip = 0, fail = 0;
+    var chain = Promise.resolve();
+    waiting.forEach(function (i) {
+      chain = chain.then(function () {
+        return S.ackDaily([i.no], serverDate || curDate, { source: 'batch' }).then(
+          function (r) { if (r.inserted) ok++; else skip++; },
+          function () { fail++; });
+      });
+    });
+    chain.then(function () {
+      U.toast('批量确认：成功 ' + ok + ' 条 / 跳过 ' + skip + ' 条 / 失败 ' + fail + ' 条',
+              fail ? 'warn' : 'ok');
       loadCarry();
-    }, function (e) { U.toast(e.message || '批量确认失败', 'err'); });
+    });
   }
 
   function onRhResultChange() {
@@ -1013,7 +1056,30 @@
   }
 
   // ---------- 详情（结构对齐 prototype-classroom-log-viewer-v1：记录信息 kv → 内容/结果 box → 同故障 → 时间人员 → 来源流转时间线） ----------
+  function carryItem(t, carry) {
+    if (!carry || !carry.date) return null;
+    return (carry.items || []).filter(function (i) { return i.no === t.no; })[0] || null;
+  }
+  function ackVisible(t, carry) {
+    // Q2-1：按钮只在「服务端当日清单中且待确认」时出现，服务端白名单不放宽
+    if (!carry || carry.date !== S.fmtDate(S.nowLocal())) return false;
+    var it = carryItem(t, carry);
+    return !!it && it.ackState === 'pending';
+  }
   function detail(no) {
+    var t = S.findTicket(no);
+    if (!t) { U.toast('记录不存在', 'warn'); return; }
+    if (!(S.isUnfixed(t) || S.isFollow(t))) { renderDetail(no, null); return; }
+    // carryData 未就绪时先拉清单再渲染，避免闪烁出「可点但必 400」的按钮
+    if (carryData && carryData.date === S.fmtDate(S.nowLocal())) {
+      renderDetail(no, carryData); return;
+    }
+    S.dailyAckList(curDate).then(function (d) {
+      carryData = d; serverDate = d.date || '';
+      renderDetail(no, d);
+    }, function () { renderDetail(no, null); });
+  }
+  function renderDetail(no, carry) {
     var t = S.findTicket(no);
     if (!t) { U.toast('记录不存在', 'warn'); return; }
     var ri = S.resultInfo(t);
@@ -1053,7 +1119,8 @@
         ? '<span class="mono" style="font-weight:700;color:#0b3d91">' + S.esc(t.room) + '</span>' + (bld ? ' · ' + S.esc(bld) : '')
         : '<span style="color:var(--faint);font-weight:400">未关联教室</span>') + '</span>' +
       '<span class="k">故障类型</span><span class="v">' + (patrol ? '<span class="ftag ft-ok">正常</span>' : ftagHtml(t.fault)) + '</span>' +
-      '<span class="k">责任人</span><span class="v">' + S.esc(t.assignee || '—') + '</span>' +
+      '<span class="k">原责任人</span><span class="v">' + S.esc(t.assignee || '—') + '</span>' +
+      '<span class="k">最近处理人</span><span class="v">' + (t.lastHandledBy ? S.esc(t.lastHandledBy) : '<span style="color:var(--faint)">—</span>') + '</span>' +
       '<span class="k">协助人</span><span class="v">' + (t.helpers ? S.esc(t.helpers) : '<span style="color:var(--faint)">—</span>') + '</span>' +
       '<span class="k">日志编号</span><span class="v mono" style="color:var(--blue)">' + S.esc(t.no) + '</span>' +
       '</div></div>' +
@@ -1066,10 +1133,15 @@
         return '<div class="drawer-sec"><h4>处置流水（' + hist.length + ' 次 · 只追加不覆盖）</h4><div class="timeline">' +
           hist.slice().reverse().map(function (r) {
             var lbl = r.result === 'fixed' ? '已修复' : (r.result === 'unfixed' ? '未解决' : '待跟进');
+            var who = r.byName || r.assignee || '—';
+            var extra = (r.byUser ? ' · 账号 ' + S.esc(r.byUser) : '') +
+                        (r.bound === false && !r.migrated ? ' · 未绑定' : '') +
+                        (r.nextAssignee ? ' · 改派 ' + S.esc(r.nextAssignee) : '');
+            var pts = (r.partsItems && r.partsItems.length) ? ' · 配件 ' + S.esc(partsTextOf(r.partsItems)) : '';
             return '<div class="tl"><div class="d done"></div><div>' +
-              '<div class="tt">第 ' + (r.seq || '?') + ' 次 · ' + lbl + ' · ' + S.esc(r.byName || '') + '</div>' +
+              '<div class="tt">第 ' + (r.seq || '?') + ' 次 · ' + lbl + ' · ' + S.esc(who) + extra + '</div>' +
               '<div class="ww">' + S.esc(r.action || '—') +
-              (r.followUpPlan ? '（后续：' + S.esc(r.followUpPlan) + '）' : '') + '</div>' +
+              (r.followUpPlan ? '（后续：' + S.esc(r.followUpPlan) + '）' : '') + pts + '</div>' +
               '<div class="tmm">' + S.esc(r.at || '') + '</div></div></div>';
           }).join('') + '</div></div>';
       })() +
@@ -1098,9 +1170,16 @@
       }).join('') + '</div></div>',
       '<button class="btn btn-ghost" onclick="Views.dailyLog.copyLog(\'' + S.esc(t.no) + '\')">复制</button>' +
       '<button class="btn btn-ghost" onclick="UI.closeDrawer()">关闭</button>' +
-      (S.isUnfixed(t) || S.isFollow(t) ?
-        '<button class="btn btn-ghost" onclick="Views.dailyLog.ackOne(\'' + S.esc(t.no) + '\')">已知悉</button>' +
-        '<button class="btn btn-primary" onclick="UI.closeDrawer();Views.dailyLog.rehandle(\'' + S.esc(t.no) + '\')">再次填写结果</button>' : '') +
+      (function () {
+        var it = (S.isUnfixed(t) || S.isFollow(t)) ? carryItem(t, carry) : null;
+        var s = '';
+        if (it && it.ackState === 'confirmed') s += '<span class="tag" style="margin-left:8px">' + ackLabel(it) + '</span>';
+        else if (it && it.ackState === 'pending')
+          s += '<button class="btn btn-ghost" onclick="Views.dailyLog.ackOne(\'' + S.esc(t.no) + '\')">已知悉</button>';
+        if (S.isUnfixed(t) || S.isFollow(t))
+          s += '<button class="btn btn-primary" onclick="UI.closeDrawer();Views.dailyLog.rehandle(\'' + S.esc(t.no) + '\')">再次填写结果</button>';
+        return s;
+      })() +
       (['new', 'assigned', 'processing'].indexOf(t.status) >= 0 ?
         '<button class="btn btn-primary" onclick="UI.closeDrawer();Views.dailyLog.fillTicket(\'' + S.esc(t.no) + '\')">填报</button>' : ''));
   }
@@ -1138,6 +1217,7 @@
       return;
     }
     curDate = d;
+    carryData = null; serverDate = '';   // 切日期后确认按钮必须先重拉服务端清单
     pendPage = 1;
     followPage = 1;
     refresh();
@@ -1161,7 +1241,8 @@
     saveAdd: saveAdd, syncSub: syncSub, checkRoom: checkRoom, filterQk: filterQk, useQkInForm: useQkInForm,
     stepDuration: stepDuration, setDuration: setDuration, syncDuration: syncDuration,
     fillTicket: fillFromTicket, onAssigneeChanged: onAssigneeChanged,
-    loadCarry: loadCarry, ackOne: ackOne, ackAll: ackAll, rehandle: rehandle,
+    loadCarry: loadCarry, ackOne: ackOne, ackAll: ackAll, ackVisible: ackVisible,
+    ackLabel: ackLabel, renderDetail: renderDetail, rehandle: rehandle,
     submitRehandle: submitRehandle, onRhResultChange: onRhResultChange,
     batch: openBatch, parseRooms: parseRooms, doBatch: doBatch,
     filterBatchQk: filterBatchQk, useQkInBatch: useQkInBatch,

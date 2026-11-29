@@ -326,11 +326,15 @@
   }
 
   // ---------- 每日挂账确认 / 处置流水（服务端独立表 + 原子接口） ----------
+  var lastAckDate = '';   // P2：记住服务端返回的权威日期，确认提交优先用它
   function dailyAckList(date) {
-    return apiJson('/api/daily-acks?date=' + encodeURIComponent(date || fmtDate(nowLocal())));
+    return apiJson('/api/daily-acks?date=' + encodeURIComponent(date || fmtDate(nowLocal())))
+      .then(function (d) { if (d && d.date) lastAckDate = d.date; return d; });
   }
-  function ackDaily(items, date) {
-    return apiSend('POST', '/api/daily-acks/ack', { items: items, date: date || fmtDate(nowLocal()) });
+  function ackDaily(items, date, opts) {
+    var body = { items: items, date: date || lastAckDate || fmtDate(nowLocal()) };
+    if (opts && opts.source) body.source = opts.source;
+    return apiSend('POST', '/api/daily-acks/ack', body);
   }
   function ackLate(no, reason, date) {
     return apiSend('POST', '/api/daily-acks/late', { no: no, reason: reason, date: date || fmtDate(nowLocal()) });

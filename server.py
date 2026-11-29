@@ -1832,7 +1832,7 @@ def _carry_items(obj, date, conn):
             'count': len(hist),
         })
     ack_rows = conn.execute(
-        'SELECT ticket_no, ack_name, ack_at, source, late FROM daily_acks '
+        'SELECT ticket_no, ack_name, ack_at, source, late, late_reason FROM daily_acks '
         'WHERE date=? AND period=?', (date, 'all')).fetchall()
     acks = dict((r['ticket_no'], r) for r in ack_rows)
     for it in out:
@@ -1842,6 +1842,8 @@ def _carry_items(obj, date, conn):
             it['ackBy'] = a['ack_name']
             it['ackAt'] = a['ack_at']
             it['ackSource'] = a['source']
+            it['late'] = bool(a['late'])
+            it['lateReason'] = (a['late_reason'] if 'late_reason' in a.keys() else '') or ''
     out.sort(key=lambda x: (-x['days'], x['no']))
     duty, duty_source = _duty_of(obj, date)
     return out, duty, duty_source
@@ -1947,16 +1949,22 @@ def daily_acks_list(user):
 @require_perm('daily-log')
 def daily_acks_ack(user):
     data = request.get_json(force=True, silent=True) or {}
+    today = time.strftime('%Y-%m-%d')
     date = _ack_date(data.get('date'))
-    if date != time.strftime('%Y-%m-%d'):
-        return jsonify({'error': '仅可确认当日记录；漏确认请联系管理员补录'}), 400
+    # P2：页面日期与服务端日期不一致时，明确返回服务端日期让前端对齐后重试。
+    # 白名单与当班校验逻辑不变，仅文案与响应字段业务化。
+    if date != today:
+        return jsonify({'error': '页面日期与服务端不一致，已对齐到 %s，请重试' % today,
+                        'serverDate': today, 'code': 'DATE_MISMATCH'}), 400
     items = data.get('items')
     if not isinstance(items, list) or not items:
         return jsonify({'error': '请至少选择一条待确认记录'}), 400
     items = [str(x).strip() for x in items if str(x).strip()][:200]
     if not items:
         return jsonify({'error': '请至少选择一条待确认记录'}), 400
-    source = 'batch' if len(items) > 1 else 'manual'
+    # 前端 B8 起批量改为逐条提交；允许显式带 source=batch 保留「批量」来源语义。
+    req_source = str(data.get('source') or '').strip()
+    source = 'batch' if (len(items) > 1 or req_source == 'batch') else 'manual'
     conn = get_db()
     try:
         obj, _ = _state_obj(conn)
@@ -1964,7 +1972,11 @@ def daily_acks_ack(user):
         allowed = set(i['no'] for i in carry)
         unknown = [n for n in items if n not in allowed]
         if unknown:
-            return jsonify({'error': '以下记录不在当日待确认清单：%s' % '、'.join(unknown[:5])}), 400
+            # Q2-2：改成用户能看懂的业务语言，并带服务端日期便于前端刷新清单。
+            return jsonify({'error': '该记录今日无需确认（待跟进 / 当天新建 / 已结案），'
+                                    '请从「遗留未结」区确认：%s' % '、'.join(unknown[:5]),
+                            'serverDate': date, 'code': 'NOT_IN_CARRY',
+                            'unknown': unknown[:5]}), 400
         name, err = _ack_identity(conn, user, duty, src)
         if err:
             return jsonify({'error': err}), 403
