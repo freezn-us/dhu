@@ -1,4 +1,4 @@
-/* 基础配置：故障类型 / 工程师 / 角色 / 日志阶段 / 巡视 / 排班 / 备份 */
+/* 基础配置：故障类型 / 工程师 / 角色 / 日志类型 / 教学阶段 / 巡视 / 排班 / 备份 */
 (function () {
   'use strict';
   var S = window.Store, U = window.UI;
@@ -46,7 +46,7 @@
       { k: 'engineers', n: '工程师名单', c: st.settings.engineers.filter(function (e) { return e.active !== false; }).length },
       { k: 'parts', n: '配件字典', c: (st.settings.partCatalog || []).filter(function (p) { return p.active !== false; }).length },
       { k: 'roles', n: '角色配置', c: (st.settings.roles || []).length },
-      { k: 'stages', n: '日志阶段', c: (st.settings.lessonStages || []).length },
+      { k: 'logtypes', n: '日志类型', c: S.logTypes().filter(function (x) { return x.enabled; }).length },
       { k: 'patrol', n: '巡视配置', c: st.settings.patrolItems.length },
       { k: 'schedule', n: '排班日历', c: Object.keys(st.settings.schedule || {}).length }
     ];
@@ -145,8 +145,8 @@
       '<div class="hint">角色用于「用户与权限」中给用户标注身份；删除角色不影响已有账号，历史账号保留原角色名。新建账号时只能从现有角色中选择。</div></div></div>' +
 
       // Tab 4: 日志阶段
-      '<div class="tab-pane" id="tab-stages" style="display:' + (activeTab === 'stages' ? 'block' : 'none') + '">' +
-      stagePaneHtml() + '</div>' +
+      '<div class="tab-pane" id="tab-logtypes" style="display:' + (activeTab === 'logtypes' ? 'block' : 'none') + '">' +
+      logTypePaneHtml() + '</div>' +
 
       // Tab 5: 巡视配置
       '<div class="tab-pane" id="tab-patrol" style="display:' + (activeTab === 'patrol' ? 'block' : 'none') + '">' +
@@ -257,8 +257,73 @@
   }
 
 
-  // ---------- 日志阶段配置 ----------
-  function stagePaneHtml() {
+  // ---------- 日志类型配置（决定「日志查询」类型筛选、填报页类型卡片） ----------
+  function logTypeList() { return S.logTypes(); }
+  function logTypePaneHtml() {
+    var st = S.getState();
+    var list = logTypeList();
+    var def = st.settings.defaultLogType || 'repair';
+    var rows = list.map(function (x, i) {
+      return '<div class="cfg-row lt-row" data-lt="' + S.esc(x.key) + '">' +
+        '<span class="lt-key" title="业务标识，固定不可修改">' + S.esc(x.key) + '</span>' +
+        '<input class="inp sm" style="width:150px" value="' + S.esc(x.label) + '" onchange="Views.settings.renameLogType(' + i + ', this.value)" placeholder="类型名称">' +
+        '<input type="color" class="lt-color" value="' + S.esc(x.color) + '" onchange="Views.settings.colorLogType(' + i + ', this.value)" title="显示颜色">' +
+        '<button class="btn ' + (x.enabled ? 'btn-primary' : 'btn-ghost') + ' btn-sm" style="min-width:56px" onclick="Views.settings.toggleLogType(\'' + x.key + '\')">' + (x.enabled ? '启用' : '停用') + '</button>' +
+        '<button class="btn ' + (x.key === def ? 'btn-primary' : 'btn-ghost') + ' btn-sm" style="min-width:56px" onclick="Views.settings.setDefaultLogType(\'' + x.key + '\')">' + (x.key === def ? '默认' : '设为默认') + '</button>' +
+        '<div class="acts">' +
+          '<button title="上移" onclick="Views.settings.moveLogType(' + i + ',-1)">↑</button>' +
+          '<button title="下移" onclick="Views.settings.moveLogType(' + i + ',1)">↓</button>' +
+        '</div></div>';
+    }).join('');
+    var typeCard = '<div class="card"><div class="card-head"><h3>' + U.icon('file') + '日志类型</h3>' +
+      '<span class="more" style="cursor:default">' + list.length + ' 类 · 启用 ' + list.filter(function (x) { return x.enabled; }).length + ' 类 · 默认：' + S.esc((list.filter(function (x) { return x.key === def; })[0] || {}).label || def) + '</span></div>' +
+      '<div class="cfg-list" style="max-height:330px">' + (rows || '<div class="empty" style="padding:18px">暂无类型</div>') + '</div>' +
+      '<div class="hint">这里的配置会同步到「日志查询」的类型筛选、「日志填报」的类型卡片、列表类型标签和导出表格。业务标识（key）固定不可改，改名只影响界面显示，历史日志按标识自动显示当前名称；停用的类型不再出现在筛选和填报页，历史日志不受影响。至少保留 1 类启用。</div></div>';
+    return typeCard + stageBlockHtml();
+  }
+  function saveLogTypes(list, def) {
+    try { S.updateLogTypes(list, def); U.toast('日志类型配置已保存', 'ok'); App.render(); }
+    catch (e) { U.toast(e.message, 'err'); }
+  }
+  function renameLogType(i, v) {
+    var list = logTypeList(); if (!list[i]) return;
+    var n = String(v || '').trim();
+    if (!n) { U.toast('类型名称不能为空', 'warn'); App.render(); return; }
+    list[i].label = n;
+    saveLogTypes(list, S.getState().settings.defaultLogType);
+  }
+  function colorLogType(i, v) {
+    var list = logTypeList(); if (!list[i]) return;
+    list[i].color = String(v || '').trim();
+    saveLogTypes(list, S.getState().settings.defaultLogType);
+  }
+  function toggleLogType(key) {
+    var list = logTypeList();
+    var x = list.filter(function (y) { return y.key === key; })[0];
+    if (!x) return;
+    if (x.enabled && list.filter(function (y) { return y.enabled; }).length <= 1) {
+      U.toast('至少保留一个启用的日志类型', 'warn'); return;
+    }
+    x.enabled = !x.enabled;
+    saveLogTypes(list, S.getState().settings.defaultLogType);
+  }
+  function setDefaultLogType(key) {
+    var list = logTypeList();
+    var x = list.filter(function (y) { return y.key === key; })[0];
+    if (!x) return;
+    if (!x.enabled) { U.toast('请先启用该类型再设为默认', 'warn'); return; }
+    saveLogTypes(list, key);
+  }
+  function moveLogType(i, d) {
+    var list = logTypeList();
+    var j = i + d;
+    if (j < 0 || j >= list.length) return;
+    var tmp = list[i]; list[i] = list[j]; list[j] = tmp;
+    saveLogTypes(list, S.getState().settings.defaultLogType);
+  }
+
+  // ---------- 教学阶段配置（报表筛选口径，与日志类型相互独立） ----------
+  function stageBlockHtml() {
     var st = S.getState();
     var list = st.settings.lessonStages || [];
     var def = st.settings.defaultStage || '';
@@ -269,12 +334,12 @@
         '<input class="inp sm" style="flex:1" value="' + S.esc(s) + '" onchange="Views.settings.renameStage(' + i + ', this.value)">' +
         '<div class="acts"><button title="删除" onclick="Views.settings.removeStage(' + i + ')">' + U.icon('trash', 14) + '</button></div></div>';
     }).join('');
-    return '<div class="card"><div class="card-head"><h3>' + U.icon('file') + '日志阶段</h3>' +
+    return '<div class="card" style="margin-top:14px"><div class="card-head"><h3>' + U.icon('calendar') + '教学阶段（报表筛选）</h3>' +
       '<span class="more" style="cursor:default">' + list.length + ' 项 · 默认：' + S.esc(def || '—') + '</span></div>' +
-      '<div style="display:flex;gap:7px;margin-bottom:10px"><input class="input" id="stage-add" placeholder="新增阶段，如 午间维护" style="flex:1">' +
+      '<div style="display:flex;gap:7px;margin-bottom:10px"><input class="input" id="stage-add" placeholder="新增阶段，如 秋季学期" style="flex:1">' +
       '<button class="btn btn-primary btn-sm" onclick="Views.settings.addStage()">' + U.icon('plus') + '添加</button></div>' +
-      '<div class="cfg-list" style="max-height:400px">' + (rows || '<div class="empty" style="padding:18px">暂无阶段</div>') + '</div>' +
-      '<div class="hint">「新增记录」时可从这些阶段中选择，默认选中「' + S.esc(def || '—') + '」。改名只影响后续新建日志，历史记录保留原阶段名称；没有阶段的历史记录显示「未标注」。</div></div>';
+      '<div class="cfg-list" style="max-height:280px">' + (rows || '<div class="empty" style="padding:18px">暂无阶段</div>') + '</div>' +
+      '<div class="hint">这段配置用于「新增记录」的阶段选择与「统计报表」的阶段筛选，与上面的日志类型是两个独立字段，不会互相影响。改名只影响后续新建日志，历史记录保留原阶段名称；没有阶段的历史记录显示「未标注」。</div></div>';
   }
 
   function stageList() { return (S.getState().settings.lessonStages || []).slice(); }
@@ -1075,6 +1140,8 @@
     removePart: removePart, partTemplate: partTemplate, pickPartFile: pickPartFile, partFile: partFile,
     savePatrolConfig: savePatrolConfig, addPatrolItem: addPatrolItem, removePatrolItem: removePatrolItem,
     addStage: addStage, renameStage: renameStage, removeStage: removeStage, setDefaultStage: setDefaultStage,
+    renameLogType: renameLogType, colorLogType: colorLogType, toggleLogType: toggleLogType,
+    setDefaultLogType: setDefaultLogType, moveLogType: moveLogType,
     exportSchedule: exportSchedule, scheduleTemplate: scheduleTemplate, pickScheduleFile: pickScheduleFile, scheduleFile: scheduleFile,
     doBackup: doBackup, pickRestoreFile: pickRestoreFile, restoreFile: restoreFile, loadBackups: loadBackups
   };

@@ -49,8 +49,10 @@
         '<select class="inp sm" id="q-status"><option value="">全部状态</option>' + Object.keys(S.STATUS).map(function (k) {
           return '<option value="' + k + '"' + (f.status === k ? ' selected' : '') + '>' + S.STATUS[k].label + '</option>';
         }).join('') + '</select>' +
-        '<select class="inp sm" id="q-type"><option value="">全部类型</option>' + Object.keys(S.LOG_TYPES).map(function (k) {
-          return '<option value="' + k + '"' + (f.logType === k ? ' selected' : '') + '>' + S.LOG_TYPES[k].label + '</option>';
+        '<select class="inp sm" id="q-type"><option value="">全部类型</option>' + Object.keys(S.LOG_TYPES).filter(function (k) {
+          return S.LOG_TYPES[k].enabled !== false || f.logType === k;
+        }).map(function (k) {
+          return '<option value="' + k + '"' + (f.logType === k ? ' selected' : '') + '>' + S.esc(S.LOG_TYPES[k].label) + (S.LOG_TYPES[k].enabled === false ? '（停用）' : '') + '</option>';
         }).join('') + '</select>' +
         '<button class="btn btn-primary btn-sm" onclick="Views.tickets.search()">' + U.icon('search') + '查询</button>' +
         '<button class="btn btn-ghost btn-sm" onclick="Views.tickets.reset()">重置</button>' +

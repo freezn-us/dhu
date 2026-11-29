@@ -32,6 +32,11 @@
 
   function render() {
     var st = S.getState();
+    // 类型可在基础配置中改名/停用/改默认，进入填报页时校正草稿类型
+    var enabledTypes = Object.keys(S.LOG_TYPES).filter(function (k) { return S.LOG_TYPES[k].enabled !== false; });
+    if (enabledTypes.indexOf(draft.type) < 0) {
+      draft.type = enabledTypes.indexOf(st.settings.defaultLogType) >= 0 ? st.settings.defaultLogType : (enabledTypes[0] || 'repair');
+    }
     var pending = S.pendingRepairs();
     var engineers = st.settings.engineers.filter(function (e) { return e.active !== false; });
     var builder = buildings();
@@ -39,7 +44,9 @@
     var left = '<div class="entry-main">' +
       '<div class="card entry-card">' +
         '<div class="card-head"><h3><span class="step">1</span>日志类型</h3><span class="more">选择后表单字段会自动匹配</span></div>' +
-        '<div class="type-row" id="type-row">' + Object.keys(S.LOG_TYPES).map(function (k) {
+        '<div class="type-row" id="type-row">' + Object.keys(S.LOG_TYPES).filter(function (k) {
+          return S.LOG_TYPES[k].enabled !== false || draft.type === k;
+        }).map(function (k) {
           var t = S.LOG_TYPES[k];
           return '<button type="button" class="type-card' + (draft.type === k ? ' on' : '') + '" data-type="' + k + '" onclick="Views.logEntry.setType(\'' + k + '\')">' +
             '<i style="background:' + t.color + '18;color:' + t.color + '">' + U.icon(k === 'repair' ? 'ticket' : k === 'patrol' ? 'check' : k === 'routine' ? 'zap' : 'file', 18) + '</i>' +
@@ -183,6 +190,7 @@
   }
 
   function setType(k) {
+    if (!S.LOG_TYPES[k] || S.LOG_TYPES[k].enabled === false) return;
     read();
     draft.type = k;
     if (k === 'patrol' || k === 'routine') draft.source = '主动维护';
