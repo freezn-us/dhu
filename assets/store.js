@@ -348,6 +348,21 @@
     return apiSend('PUT', '/api/users/' + encodeURIComponent(name) + '/engineer',
                    { engineerName: engineerName || '' });
   }
+  // 需求④：结构化配件明细 → 文本镜像 / 汇总，供 5 个录入入口与导出复用
+  function partsText(items) {
+    return (items || []).map(function (p) {
+      return String(p.name || '') + ' ×' + (p.qty || 0) + (p.unit || '');
+    }).join('、');
+  }
+  function partsSummary(items) {
+    var qty = 0, count = 0;
+    (items || []).forEach(function (p) {
+      var v = parseInt(p.qty, 10);
+      if (v > 0) { qty += v; count++; }
+    });
+    return { count: count, qty: qty };
+  }
+
   function handlingSubmit(no, payload) {
     // baseRev 必须用内部的 serverRev（postState 成功后同步），不能用 state.rev：
     // 后者是页面首次拉取时的旧值，中间若有自动保存就会过期，导致处置接口返回 409。
@@ -1023,6 +1038,7 @@
       createdBy: input.createdBy || currentUser() || '',
       status: status, source: input.source || '电话',
       assignee: '', assignedAt: '', acceptedAt: '', arrivedAt: '', action: '', parts: '',
+      partsItems: [],
       solved: null, resolvedAt: '', durationMin: 0, callback: '', satisfaction: 0, closedAt: '', remark: input.remark || '',
       kbRefs: (input.kbRefs || []).filter(Boolean),
       timeline: [{ at: created, text: '来电登记 · 生成报修日志 ' + no, by: input.operator || '客服 王丽', type: 'create' }]
@@ -1062,7 +1078,10 @@
       assignee: input.assignee || '', assignedAt: input.assignee ? (input.assignedAt || created) : '',
       acceptedAt: input.assignee ? (input.acceptedAt || created) : '',
       arrivedAt: input.assignee ? (input.arrivedAt || created) : created,
-      action: input.action || '', parts: input.parts || '', solved: input.solved !== false,
+      action: input.action || '',
+      parts: (input.parts != null ? input.parts : partsText(input.partsItems || [])),
+      partsItems: (input.partsItems || []).slice(0, 20),
+      solved: input.solved !== false,
       result: input.result || (input.status === 'waiting' ? 'follow' : 'fixed'),
       resolvedAt: resolvedAt, durationMin: duration,
       callback: input.callback || '', satisfaction: input.satisfaction || 0,
@@ -1147,6 +1166,7 @@
     var prevAction = t.action || '', prevAssignee = t.assignee || '',
         prevResult = t.result || '', prevDetail = t.detail || '',
         prevParts = t.parts || '', prevHelpers = t.helpers || '',
+        prevPartsItems = (t.partsItems || []).slice(),
         prevAt = t.resolvedAt || t.createdAt;
     if (!Array.isArray(t.handlingRecords)) t.handlingRecords = [];
     if (prevAction) {
@@ -1158,12 +1178,18 @@
         nextAssignee: '', assignee: prevAssignee,
         helpers: prevHelpers, result: prevResult || 'follow',
         action: prevAction, detail: prevDetail, parts: prevParts,
-        partsItems: [], type: 'handling', migrated: false
+        partsItems: prevPartsItems, type: 'handling', migrated: false
       });
     }
     t.action = input.action || '';
     t.detail = input.detail || t.detail || '';
-    t.parts = input.parts || '';
+    // 配件：显式传 partsItems 时生成文本镜像；未传则保留历史自由文本（不自动解析）
+    if (input.partsItems) {
+      t.partsItems = (input.partsItems || []).slice(0, 20);
+      t.parts = partsText(t.partsItems);
+    } else {
+      t.parts = input.parts || '';
+    }
     t.devices = input.devices || t.devices || '';
     t.device = t.devices;
     // 需求①：原责任人锁定。仅首次填报（原值为空）时初始化，之后任何再次处置都不覆盖；
@@ -1205,7 +1231,7 @@
       nextAssignee: nextAssignee, assignee: nextAssignee,
       helpers: t.helpers || '', result: t.result,
       action: t.action || '', detail: t.detail || '', parts: t.parts || '',
-      partsItems: [],
+      partsItems: (t.partsItems || []).slice(),
       followUpDate: t.followUpDate || '', followUpPlan: t.followUpPlan || '',
       type: 'handling', migrated: false
     });
@@ -3764,6 +3790,7 @@
     isPatrolLog: isPatrolRow, logsByDate: logsByDate, logsBetween: logsBetween,
     dailyAckList: dailyAckList, ackDaily: ackDaily, ackLate: ackLate, dutyStats: dutyStats,
     engineerBindings: engineerBindings, bindEngineer: bindEngineer, handlingSubmit: handlingSubmit,
+    partsText: partsText, partsSummary: partsSummary,
     patrolsOf: patrolsOf, ensurePatrols: ensurePatrols, checkinPatrol: checkinPatrol, patrolSummary: patrolSummary,
     recommendEngineer: recommendEngineer, nextNo: nextNo,
     stats: stats, dailySeries: dailySeries,

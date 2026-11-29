@@ -410,6 +410,14 @@ def init_db():
               'name TEXT, category TEXT, brand TEXT, sn TEXT, '
               'room TEXT, building TEXT, bought_at TEXT, warranty_to TEXT, '
               'repair_count INTEGER, status TEXT, note TEXT, created_at TEXT, updated_at TEXT)')
+    # 需求④：配件消耗明细表。id 用 '<工单号>#<序号>' 复合键，
+    # 可直接复用 _sync_mart_table 的按主键增量同步（不新增一套同步逻辑）。
+    c.execute('CREATE TABLE IF NOT EXISTS part_usage_mart ('
+              'id TEXT PRIMARY KEY, '
+              'ticket_no TEXT, part_name TEXT, qty INTEGER, unit TEXT, '
+              'custom INTEGER NOT NULL DEFAULT 0, '
+              'date TEXT, room TEXT, building TEXT, assignee TEXT, '
+              'fault TEXT, stage TEXT, updated_at TEXT)')
     # state_meta 记录 mart 表的数据来源版本（做幂等迁移）
     c.execute('CREATE TABLE IF NOT EXISTS state_meta ('
               'key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)')
@@ -466,6 +474,9 @@ def init_db():
         'CREATE INDEX IF NOT EXISTS idx_dm_category ON devices_mart(category)',
         'CREATE INDEX IF NOT EXISTS idx_dm_status ON devices_mart(status)',
         'CREATE INDEX IF NOT EXISTS idx_dm_warranty ON devices_mart(warranty_to)',
+        'CREATE INDEX IF NOT EXISTS idx_pum_name ON part_usage_mart(part_name)',
+        'CREATE INDEX IF NOT EXISTS idx_pum_date ON part_usage_mart(date)',
+        'CREATE INDEX IF NOT EXISTS idx_pum_room ON part_usage_mart(room)',
     ]:
         c.execute(idx_sql)
     conn.commit()
@@ -498,6 +509,91 @@ PATROLS_MART_COLS = (
 DEVICES_MART_COLS = (
     'id', 'name', 'category', 'brand', 'sn', 'room', 'building', 'bought_at', 'warranty_to',
     'repair_count', 'status', 'note', 'created_at', 'updated_at')
+PART_USAGE_MART_COLS = (
+    'id', 'ticket_no', 'part_name', 'qty', 'unit', 'custom',
+    'date', 'room', 'building', 'assignee', 'fault', 'stage', 'updated_at')
+
+
+def _safe_int(v):
+    try:
+        return int(str(v).strip())
+    except (TypeError, ValueError):
+        return 0
+
+
+# ---------- 需求④：配件字典与结构化明细 ----------
+
+def _part_catalog(obj):
+    """返回 {名称: 字典项}，仅含启用项。初始为空数组由管理员维护。"""
+    st = obj.get('settings') or {} if isinstance(obj, dict) else {}
+    out = {}
+    for p in (st.get('partCatalog') or []):
+        if isinstance(p, dict) and p.get('name') and p.get('active') is not False:
+            out[str(p['name']).strip()] = p
+    return out
+
+
+def _normalize_parts_items(items, obj):
+    """校验并规范化配件明细，返回 (明细列表, 错误文案)。
+
+    规则（v1.2 §5.2）：≤20 条、qty 正整数、name 必填≤50 字、unit ≤10 字；
+    命中字典回填 catalogId 与默认单位，未命中标记 custom=1 但不拦截。
+    """
+    if items is None:
+        return [], None
+    if not isinstance(items, list):
+        return None, '配件明细格式不正确'
+    if len(items) > 20:
+        return None, '单条记录最多登记 20 种配件'
+    catalog = _part_catalog(obj)
+    out = []
+    for p in items:
+        if not isinstance(p, dict):
+            return None, '配件明细格式不正确'
+        name = str(p.get('name') or '').strip()
+        if not name or len(name) > 50:
+            return None, '配件名称必填且不超过 50 字'
+        raw_q = p.get('qty')
+        if isinstance(raw_q, bool):
+            return None, '配件数量必须为正整数：%s' % name
+        s = str(raw_q if raw_q is not None else '').strip()
+        try:
+            q = int(s)
+        except ValueError:
+            return None, '配件数量必须为正整数：%s' % name
+        if q < 1 or s != str(q):
+            return None, '配件数量必须为正整数：%s' % name
+        unit = str(p.get('unit') or '').strip()[:10]
+        hit = catalog.get(name)
+        if hit:
+            catalog_id = str(hit.get('id') or '')
+            custom = 0
+            if not unit:
+                unit = str(hit.get('unit') or '')[:10]
+        else:
+            catalog_id, custom = '', 1
+        out.append({'name': name, 'qty': q, 'unit': unit,
+                    'catalogId': catalog_id, 'custom': custom})
+    return out, None
+
+
+def _parts_text(items):
+    """结构化明细 → 兼容旧导出 / 旧界面的文本镜像。"""
+    return '、'.join('%s ×%d%s' % (p['name'], p['qty'], p.get('unit') or '')
+                    for p in (items or []))
+
+
+def _validate_state_parts(obj):
+    """/api/state 入口：对显式带 partsItems 的记录做规范化；历史自由文本 parts 不动。"""
+    for t in obj.get('tickets') or []:
+        if not isinstance(t, dict) or 'partsItems' not in t:
+            continue
+        items, err = _normalize_parts_items(t.get('partsItems'), obj)
+        if err:
+            return '%s（%s）' % (err, t.get('no') or '')
+        t['partsItems'] = items
+        t['parts'] = _parts_text(items) if items else ''
+    return None
 
 
 def _sync_mart_table(c, table, cols, rows):
@@ -581,6 +677,28 @@ def mart_sync(conn, state_obj):
                 d.get('repairCount') or 0, d.get('status', ''), d.get('note', ''), d.get('createdAt', ''), now,
             ))
         stats['devices'] = _sync_mart_table(c, 'devices_mart', DEVICES_MART_COLS, rows)
+    # 4) 配件消耗：把每条工单的 partsItems[] 展开成独立明细行，与 state 同一事务
+    parts_rows = []
+    if isinstance(tickets, list):
+        for t in tickets:
+            if not isinstance(t, dict):
+                continue
+            items = t.get('partsItems')
+            if not isinstance(items, list):
+                continue
+            no = str(t.get('no') or '')
+            for idx, p in enumerate(items[:20], 1):
+                if not isinstance(p, dict):
+                    continue
+                parts_rows.append((
+                    '%s#%d' % (no, idx), no,
+                    str(p.get('name') or ''), _safe_int(p.get('qty')),
+                    str(p.get('unit') or ''), 1 if p.get('custom') else 0,
+                    str(t.get('createdAt') or '')[:10], t.get('room') or '',
+                    t.get('building') or '', t.get('assignee') or '',
+                    t.get('fault') or '', t.get('stage') or '', now,
+                ))
+    stats['parts'] = _sync_mart_table(c, 'part_usage_mart', PART_USAGE_MART_COLS, parts_rows)
     # 记录 mart 最后一次同步时间，便于诊断
     c.execute('INSERT OR REPLACE INTO state_meta VALUES (?,?,?)', ('mart_synced_at', now, now))
     # 事务由调用方统一提交：state JSON 与 mart 表必须同成同败
@@ -603,11 +721,17 @@ def mart_backfill():
         t_count = conn.execute('SELECT COUNT(*) FROM tickets_mart').fetchone()[0]
         p_count = conn.execute('SELECT COUNT(*) FROM patrols_mart').fetchone()[0]
         d_count = conn.execute('SELECT COUNT(*) FROM devices_mart').fetchone()[0]
+        pu_count = conn.execute('SELECT COUNT(*) FROM part_usage_mart').fetchone()[0]
         # 只要 state JSON 有数据且 mart 有任一表空，就同步
         s_t = len(obj.get('tickets', []) or []) if isinstance(obj, dict) else 0
         s_p = len(obj.get('patrols', []) or []) if isinstance(obj, dict) else 0
         s_d = len((obj.get('assets') or {}).get('devices', []) or []) if isinstance(obj, dict) else 0
-        if (s_t > 0 and t_count == 0) or (s_p > 0 and p_count == 0) or (s_d > 0 and d_count == 0):
+        # RK-16：老库升级后 part_usage_mart 为空但 state 已有 partsItems 时必须回填
+        s_pu = sum(len(t.get('partsItems') or []) for t in (obj.get('tickets') or [])
+                   if isinstance(t, dict) and isinstance(t.get('partsItems'), list)) \
+            if isinstance(obj, dict) else 0
+        if ((s_t > 0 and t_count == 0) or (s_p > 0 and p_count == 0) or
+                (s_d > 0 and d_count == 0) or (s_pu > 0 and pu_count == 0)):
             stats = mart_sync(conn, obj)
             conn.commit()
             conn.close()
@@ -1686,6 +1810,10 @@ def put_state(user):
             raise ValueError('bad shape')
     except (ValueError, TypeError):
         return jsonify({'error': '状态数据格式不正确'}), 400
+    # 需求④：配件明细在写库前统一校验 / 规范化（与 state 同一事务）
+    parts_err = _validate_state_parts(obj)
+    if parts_err:
+        return jsonify({'error': parts_err}), 400
     # 乐观锁：客户端携带 baseRev 时校验版本，过期写入返回 409 并附最新状态；
     # 不携带 baseRev 的旧客户端保持原有覆盖行为（向后兼容）
     base_rev = obj.pop('baseRev', None)
@@ -2100,6 +2228,13 @@ def ticket_handling(user, no):
         by_display = display_name or user
         by_name = bound_name or by_display
         next_assignee = str(data.get('nextAssignee') or data.get('assignee') or '').strip()[:50]
+        # 需求④：本次处置携带的配件明细（未传则保留历史 parts 文本不动）
+        items, parts_err = _normalize_parts_items(data.get('partsItems'), obj)
+        if parts_err:
+            conn.rollback()
+            return jsonify({'error': parts_err}), 400
+        parts_text = (_parts_text(items) if items else
+                      ('' if 'partsItems' in data else str(data.get('parts') or t.get('parts') or '')))
         seq = int(t.get('handlingSeq') or 0) + 1
         action = str(data.get('action') or '')[:500]
         rec = {
@@ -2111,7 +2246,7 @@ def ticket_handling(user, no):
             'helpers': str(data.get('helpers') or ''),
             'result': result, 'action': action,
             'detail': str(data.get('detail') or '')[:1000],
-            'parts': str(data.get('parts') or ''),
+            'parts': parts_text, 'partsItems': items,
             'followUpDate': str(data.get('followUpDate') or ''),
             'followUpPlan': str(data.get('followUpPlan') or '')[:500],
             'fromStatus': t.get('status') or '',
@@ -2148,7 +2283,9 @@ def ticket_handling(user, no):
         t['action'] = action
         t['helpers'] = rec['helpers']
         t['detail'] = rec['detail']
-        t['parts'] = rec['parts']
+        t['parts'] = parts_text
+        if 'partsItems' in data:
+            t['partsItems'] = items
         if not isinstance(t.get('timeline'), list):
             t['timeline'] = []
         t['timeline'].append({'at': rec['at'],
@@ -3022,7 +3159,9 @@ def report_summary(_user):
     conn = get_db()
     # 基础计数
     total = conn.execute('SELECT COUNT(*) FROM tickets_mart' + clause, params).fetchone()[0]
-    by_status = dict((k, 0) for k in ['new', 'assigned', 'processing', 'waiting', 'resolved', 'closed', 'cancelled'])
+    # F-01：补齐 v2.2.0 新增的 unfixed / follow，否则状态分布合计小于总量
+    by_status = dict((k, 0) for k in ['new', 'assigned', 'processing', 'waiting',
+                                      'unfixed', 'follow', 'resolved', 'closed', 'cancelled'])
     for r in conn.execute('SELECT status, COUNT(*) FROM tickets_mart' + clause + ' GROUP BY status', params):
         if r[0] in by_status:
             by_status[r[0]] = r[1]
@@ -3116,6 +3255,95 @@ def report_summary(_user):
         'engineers': engineers,
         'days': None  # 前端自己算
     })
+
+
+# ---------- 需求④：配件消耗统计 ----------
+
+def _parts_report_rows(from_date, to_date, stage):
+    """按与工单报表一致的日期 / 阶段口径，取 part_usage_mart 明细。"""
+    clause, params = _ticket_base_where(from_date, to_date, stage)
+    # part_usage_mart 用 date 列（工单创建日），语义等同 tickets_mart.created_at 前 10 位
+    clause = clause.replace('substr(created_at,1,10)', 'date')
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            'SELECT id, ticket_no, date, part_name, qty, unit, custom, room, building, '
+            'assignee, fault, stage FROM part_usage_mart' + clause +
+            ' ORDER BY date DESC, ticket_no, id', params).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def _parts_aggregate(rows):
+    total_qty, tickets = 0, set()
+    by_part, by_date, by_room, unreg = {}, {}, {}, {}
+    for r in rows:
+        name, no = str(r['part_name'] or ''), r['ticket_no'] or ''
+        q = int(r['qty'] or 0)
+        total_qty += q
+        tickets.add(no)
+        e = by_part.setdefault(name, {'name': name, 'qty': 0, 'tickets': set(), 'custom': 0})
+        e['qty'] += q; e['tickets'].add(no)
+        if r['custom']:
+            e['custom'] = 1
+            unreg.setdefault(name, {'name': name, 'qty': 0})['qty'] += q
+        d = r['date'] or ''
+        de = by_date.setdefault(d, {'date': d, 'qty': 0, 'tickets': set()})
+        de['qty'] += q; de['tickets'].add(no)
+        room, bld = r['room'] or '', r['building'] or ''
+        re_ = by_room.setdefault((room, bld),
+                                {'room': room, 'building': bld, 'qty': 0, 'tickets': set()})
+        re_['qty'] += q; re_['tickets'].add(no)
+
+    def pack(e):
+        return dict((k, len(v) if isinstance(v, set) else v) for k, v in e.items())
+
+    return {
+        'totalQty': total_qty, 'totalTickets': len(tickets),
+        'byPart': sorted((pack(e) for e in by_part.values()), key=lambda x: -x['qty']),
+        'byDate': sorted((pack(e) for e in by_date.values()), key=lambda x: x['date']),
+        'byRoom': sorted((pack(e) for e in by_room.values()), key=lambda x: -x['qty']),
+        'unregistered': sorted(unreg.values(), key=lambda x: -x['qty']),
+        'detail': [{'ticketNo': r['ticket_no'], 'date': r['date'], 'name': r['part_name'],
+                    'qty': r['qty'], 'unit': r['unit'], 'room': r['room'],
+                    'building': r['building'], 'assignee': r['assignee'],
+                    'custom': bool(r['custom'])} for r in rows],
+    }
+
+
+def _parts_report_args():
+    return (str(request.args.get('from') or '').strip(),
+            str(request.args.get('to') or '').strip(),
+            str(request.args.get('stage') or '').strip())
+
+
+@app.route('/api/report/parts')
+@require_auth
+@require_perm('reports')
+def report_parts(_user):
+    f, t, stage = _parts_report_args()
+    return jsonify(_parts_aggregate(_parts_report_rows(f, t, stage)))
+
+
+@app.route('/api/report/parts.csv')
+@require_auth
+@require_perm('reports')
+def report_parts_csv(_user):
+    f, t, stage = _parts_report_args()
+    rows = _parts_report_rows(f, t, stage)
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator='\r\n')
+    w.writerow(['记录编号', '日期', '配件名称', '数量', '单位', '未登记',
+                '教室', '楼栋', '原责任人', '故障类型', '阶段'])
+    for r in rows:
+        w.writerow([r['ticket_no'], r['date'], r['part_name'], r['qty'], r['unit'],
+                    '是' if r['custom'] else '', r['room'], r['building'],
+                    r['assignee'], r['fault'], r['stage']])
+    resp = Response(buf.getvalue().encode('gb18030', errors='replace'), mimetype='text/csv')
+    resp.headers['Content-Type'] = 'text/csv; charset=gb18030'
+    resp.headers['Content-Disposition'] = "attachment; filename*=UTF-8''" + quote('配件消耗明细.csv')
+    return resp
 
 
 @app.route('/api/report/trend')

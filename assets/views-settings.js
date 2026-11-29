@@ -44,6 +44,7 @@
     var tabs = [
       { k: 'faults', n: '故障类型', c: st.settings.faultTypes.length },
       { k: 'engineers', n: '工程师名单', c: st.settings.engineers.filter(function (e) { return e.active !== false; }).length },
+      { k: 'parts', n: '配件字典', c: (st.settings.partCatalog || []).filter(function (p) { return p.active !== false; }).length },
       { k: 'roles', n: '角色配置', c: (st.settings.roles || []).length },
       { k: 'stages', n: '日志阶段', c: (st.settings.lessonStages || []).length },
       { k: 'patrol', n: '巡视配置', c: st.settings.patrolItems.length },
@@ -109,6 +110,27 @@
           '<button title="删除" onclick="Views.settings.removeEngineer(\'' + U.esc(e.name) + '\')">' + U.icon('trash', 14) + '</button></div></div>';
       }).join('') + '</div>' +
       '<div class="hint">停用后不再出现在指派推荐；删除前需先处理完名下未完结日志。</div></div></div>' +
+
+      // Tab: 配件字典（需求④）
+      '<div class="tab-pane" id="tab-parts" style="display:' + (activeTab === 'parts' ? 'block' : 'none') + '">' +
+      '<div class="card"><div class="card-head"><h3>' + U.icon('tool') + '配件字典</h3>' +
+      '<span class="more" style="display:flex;gap:6px;align-items:center">' +
+      '<button class="btn btn-ghost btn-sm" onclick="Views.settings.partTemplate()">下载模板</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="Views.settings.pickPartFile()">上传合并</button>' +
+      '<input type="file" id="part-import-file" accept=".csv" style="display:none" onchange="Views.settings.partFile(event)"></span></div>' +
+      '<div style="display:flex;gap:7px;margin-bottom:10px"><input class="input" id="part-add-name" placeholder="配件名称，如 投影灯泡" style="flex:2">' +
+      '<input class="input" id="part-add-unit" placeholder="默认单位（个/节/根/米/块）" style="flex:1">' +
+      '<button class="btn btn-primary btn-sm" onclick="Views.settings.addPart()">＋ 添加</button></div>' +
+      '<div class="cfg-list" style="max-height:420px">' + (st.settings.partCatalog || []).map(function (p, i) {
+        return '<div class="cfg-row">' +
+          '<span style="width:26px;height:26px;border-radius:50%;background:#fff7e6;color:#d46b08;display:grid;place-items:center;font-size:11px;font-weight:600">' + U.esc(String(p.name || '').slice(0, 1)) + '</span>' +
+          '<div><div style="font-weight:500">' + U.esc(p.name) + (p.active === false ? ' <span class="tag" style="background:#f4f5f7;color:#8f959e">停用</span>' : '') + '</div>' +
+          '<div class="meta">默认单位：' + U.esc(p.unit || '未设置') + ' · ' + U.esc(p.id || '') + '</div></div>' +
+          '<div class="acts"><button title="编辑" onclick="Views.settings.partForm(' + i + ')">' + U.icon('edit', 14) + '</button>' +
+          '<button title="' + (p.active === false ? '启用' : '停用') + '" onclick="Views.settings.togglePart(' + i + ')">' + U.icon(p.active === false ? 'check' : 'close', 14) + '</button>' +
+          '<button title="删除" onclick="Views.settings.removePart(' + i + ')">' + U.icon('trash', 14) + '</button></div></div>';
+      }).join('') + '</div>' +
+      '<div class="hint">字典只影响后续登记：命中后自动带出默认单位并计入统计；未命中的名称仍可手输，会标记为「未登记配件」单独统计。停用或删除不影响历史记录原值。</div></div></div>' +
 
       // Tab: 角色配置
       '<div class="tab-pane" id="tab-roles" style="display:' + (activeTab === 'roles' ? 'block' : 'none') + '">' +
@@ -913,6 +935,92 @@
     }, '删除', true);
   }
 
+  // ---------- 配件字典（需求④） ----------
+  function partCatalog() {
+    var st = S.getState();
+    if (!Array.isArray(st.settings.partCatalog)) st.settings.partCatalog = [];
+    return st.settings.partCatalog;
+  }
+  function newPartId() {
+    return 'pc-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1000);
+  }
+  function addPart() {
+    var name = ((document.getElementById('part-add-name') || {}).value || '').trim();
+    var unit = ((document.getElementById('part-add-unit') || {}).value || '').trim();
+    if (!name) { U.toast('请填写配件名称', 'warn'); return; }
+    var list = partCatalog();
+    if (list.some(function (p) { return p.name === name; })) { U.toast('该配件已存在', 'warn'); return; }
+    list.push({ id: newPartId(), name: name, unit: unit, active: true });
+    S.save(); U.toast('已添加配件 ' + name, 'ok'); App.render();
+  }
+  function partForm(i) {
+    var p = partCatalog()[i];
+    if (!p) return;
+    U.modal('编辑配件',
+      '<div class="field"><label>配件名称<span class="req">*</span></label><input class="input" id="pf-name" value="' + U.esc(p.name) + '"></div>' +
+      '<div class="field"><label>默认单位</label><input class="input" id="pf-unit" value="' + U.esc(p.unit || '') + '" placeholder="个 / 节 / 根 / 米 / 块"></div>',
+      '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
+      '<button class="btn btn-primary" onclick="Views.settings.savePartForm(' + i + ')">保存</button>');
+  }
+  function savePartForm(i) {
+    var list = partCatalog(), p = list[i];
+    if (!p) return;
+    var name = ((document.getElementById('pf-name') || {}).value || '').trim();
+    var unit = ((document.getElementById('pf-unit') || {}).value || '').trim();
+    if (!name) { U.toast('请填写配件名称', 'warn'); return; }
+    if (list.some(function (x, j) { return j !== i && x.name === name; })) { U.toast('该配件已存在', 'warn'); return; }
+    p.name = name; p.unit = unit;
+    S.save(); U.closeModal(); U.toast('已保存配件 ' + name, 'ok'); App.render();
+  }
+  function togglePart(i) {
+    var p = partCatalog()[i];
+    if (!p) return;
+    p.active = p.active === false;
+    S.save(); App.render();
+  }
+  function removePart(i) {
+    var p = partCatalog()[i];
+    if (!p) return;
+    U.confirm('删除配件', '确定删除「' + U.esc(p.name) + '」？历史记录中的配件名称不受影响。', function () {
+      partCatalog().splice(i, 1);
+      S.save(); U.closeModal(); U.toast('已删除', 'ok'); App.render();
+    }, '删除', true);
+  }
+  function partTemplate() {
+    U.downloadCSV('配件字典模板.csv', [
+      ['配件名称', '默认单位'], ['投影灯泡', '个'], ['HDMI线', '根'], ['无线麦电池', '节']
+    ]);
+    U.toast('模板已下载', 'ok');
+  }
+  function pickPartFile() {
+    var el = document.getElementById('part-import-file');
+    if (el) el.click();
+  }
+  function partFile(ev) {
+    var f = ev.target.files && ev.target.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function (e) {
+      try {
+        var txt = String(e.target.result || '').replace(/^\uFEFF/, '');
+        var lines = txt.split(/\r?\n/).filter(function (x) { return x.trim(); });
+        var list = partCatalog(), added = 0, updated = 0;
+        lines.slice(1).forEach(function (line) {
+          var cells = line.split(',').map(function (x) { return x.trim(); });
+          var name = cells[0] || '', unit = cells[1] || '';
+          if (!name) return;
+          var hit = list.filter(function (p) { return p.name === name; })[0];
+          if (hit) { if (unit && hit.unit !== unit) { hit.unit = unit; updated++; } }
+          else { list.push({ id: newPartId(), name: name, unit: unit, active: true }); added++; }
+        });
+        S.save(); U.toast('导入完成：新增 ' + added + ' 项，更新 ' + updated + ' 项', 'ok');
+        App.render();
+      } catch (err) { U.toast('导入失败：' + err.message, 'err'); }
+      ev.target.value = '';
+    };
+    reader.readAsText(f, 'utf-8');
+  }
+
   function engineerForm(name) {
     var st = S.getState();
     var e = name ? st.settings.engineers.filter(function (x) { return x.name === name; })[0] : null;
@@ -963,6 +1071,8 @@
     exportFaults: exportFaults, faultTemplate: faultTemplate, pickFaultFile: pickFaultFile, faultFile: faultFile,
     addRole: addRole, removeRole: removeRole,
     engineerForm: engineerForm, saveEngineer: saveEngineer, toggleEngineer: toggleEngineer, removeEngineer: removeEngineer,
+    addPart: addPart, partForm: partForm, savePartForm: savePartForm, togglePart: togglePart,
+    removePart: removePart, partTemplate: partTemplate, pickPartFile: pickPartFile, partFile: partFile,
     savePatrolConfig: savePatrolConfig, addPatrolItem: addPatrolItem, removePatrolItem: removePatrolItem,
     addStage: addStage, renameStage: renameStage, removeStage: removeStage, setDefaultStage: setDefaultStage,
     exportSchedule: exportSchedule, scheduleTemplate: scheduleTemplate, pickScheduleFile: pickScheduleFile, scheduleFile: scheduleFile,

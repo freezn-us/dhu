@@ -17,7 +17,7 @@
     type: 'repair', room: '', building: '', date: S.fmtDate(S.nowLocal()),
     time: S.fmtDT(S.nowLocal()).slice(6, 11), period: '', duration: 20,
     fault: '中控/开机故障', summary: '', detail: '', action: '', result: 'fixed',
-    devices: [], parts: '', helpers: '', remark: '', linkedNo: '', urgency: '常规'
+    devices: [], parts: '', partsItems: [], helpers: '', remark: '', linkedNo: '', urgency: '常规'
   };
 
   function resetDraft() {
@@ -25,7 +25,7 @@
       type: 'repair', room: '', building: '', date: S.fmtDate(S.nowLocal()),
       time: S.fmtDT(S.nowLocal()).slice(6, 11), period: S.periodOf(S.nowLocal()), duration: 20,
       fault: '中控/开机故障', summary: '', detail: '', action: '', result: 'fixed',
-      devices: [], parts: '', helpers: '', remark: '', linkedNo: '', urgency: '常规'
+      devices: [], parts: '', partsItems: [], helpers: '', remark: '', linkedNo: '', urgency: '常规'
     };
   }
   if (!draft.period) draft.period = S.periodOf(S.nowLocal());
@@ -88,8 +88,10 @@
         '<div class="form">' +
           '<div class="form-row full"><label>涉及设备</label><div class="chip-row" id="dev-row">' +
             DEVICES.map(function (d) { return '<button type="button" class="chip' + (draft.devices.indexOf(d) >= 0 ? ' on' : '') + '" data-d="' + d + '" onclick="Views.logEntry.toggleDevice(this)">' + d + '</button>'; }).join('') + '</div></div>' +
-          '<div class="form-row"><label>更换耗材</label><input id="e-parts" class="inp" placeholder="如：电池 2 节 / HDMI 线 1 根" value="' + S.esc(draft.parts) + '">' +
-          '<label>协办人</label><select id="e-helpers" class="inp"><option value="">无</option>' + engineers.map(function (e) {
+          '<div class="form-row full"><label>更换配件 / 耗材<span class="lbl-note">选填，可增删多行；支持从基础配置字典选择</span></label>' +
+          (window.PartsEditor ? PartsEditor.render('dl-parts-entry', draft.partsItems || []) : '<div class="hint">配件组件未加载</div>') +
+          '<input id="e-parts" type="hidden" value="' + S.esc(draft.parts) + '"></div>' +
+          '<div class="form-row"><label>协办人</label><select id="e-helpers" class="inp"><option value="">无</option>' + engineers.map(function (e) {
             return '<option value="' + S.esc(e.name) + '"' + (draft.helpers === e.name ? ' selected' : '') + '>' + S.esc(e.name) + '</option>';
           }).join('') + '</select></div>' +
           '<div class="form-row full"><label>备注</label><textarea id="e-remark" class="inp" rows="2" placeholder="未解决原因、后续计划、教师反馈等">' + S.esc(draft.remark) + '</textarea></div>' +
@@ -169,7 +171,10 @@
     draft.duration = parseInt(g('e-duration'), 10) || 0;
     draft.urgency = g('e-urgency'); draft.fault = g('e-fault');
     draft.summary = g('e-summary'); draft.detail = g('e-detail'); draft.action = g('e-action');
-    draft.parts = g('e-parts'); draft.helpers = g('e-helpers'); draft.remark = g('e-remark');
+    // 需求④：结构化配件明细 + 文本镜像（旧 e-parts 保留为隐藏字段兼容）
+    if (window.PartsEditor) draft.partsItems = PartsEditor.read('dl-parts-entry');
+    draft.parts = S.partsText(draft.partsItems || []);
+    draft.helpers = g('e-helpers'); draft.remark = g('e-remark');
     draft.linkedNo = g('e-linked');
     var r = document.querySelector('input[name="e-result"]:checked');
     if (r) draft.result = r.value;
@@ -267,7 +272,8 @@
       detail: draft.detail, action: draft.action,
       durationMin: draft.duration || 15,
       assignee: draft.assignee || (linked && linked.assignee) || defaultEngineer(), helpers: draft.helpers,
-      devices: draft.devices.join('、'), parts: draft.parts, remark: draft.remark,
+      devices: draft.devices.join('、'), parts: draft.parts, partsItems: draft.partsItems || [],
+      remark: draft.remark,
       urgency: draft.urgency, solved: draft.result === 'fixed',
       status: draft.result === 'fixed' ? 'closed' : 'waiting', result: draft.result,
       logType: draft.type, source: draft.type === 'repair' ? '日志填报' : '主动维护',

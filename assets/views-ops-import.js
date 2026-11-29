@@ -11,7 +11,7 @@
     '状态': 'status', '优先级': 'urgency', '时段': 'periodText', '现象描述': 'desc',
     '处理措施': 'action', '处理人': 'handler', '耗时分钟': 'duration',
     '责任人': 'owner', '配件名称': 'partName', '配件数量': 'partQty',
-    '备注': 'remark', '录入人': 'creator'
+    '配件单位': 'partUnit', '备注': 'remark', '录入人': 'creator'
   };
   var STATUS_MAP = {
     '已完成': 'closed', '已记录': 'closed', '已结单': 'closed',
@@ -181,6 +181,13 @@
       if (creator) remarks.push('录入人：' + creator);
       if (parsedDate.inferred) remarks.push('原日期仅精确到日，时间按原时段推定');
       var partName = text(cell('partName')), partQty = text(cell('partQty'));
+      var partUnit = text(cell('partUnit'));
+      // 需求④：模板原有两列升级为结构化明细（单条），同时保留 parts 文本镜像
+      var partItems = [];
+      if (partName) {
+        var pq = parseInt(partQty, 10);
+        partItems.push({ name: partName, qty: (pq > 0 ? pq : 1), unit: partUnit });
+      }
       var no = genNo(createdAt, usedSeq);
       var t = {
         no: no, createdAt: createdAt, caller: '运维工作台', phone: '',
@@ -192,6 +199,7 @@
         createdBy: creator, assignee: assignee, helpers: helpers,
         assignedAt: '', acceptedAt: '', arrivedAt: '', action: text(cell('action')),
         parts: partName ? partName + (partQty ? ' × ' + partQty : '') : '',
+        partsItems: partItems,
         solved: status === 'closed' ? true : status === 'new' ? false : null,
         resolvedAt: '', durationMin: duration, callback: status === 'closed' ? '未回访（运维工作台导入）' : '',
         satisfaction: 0, closedAt: '', remark: remarks.join('；'),
@@ -214,12 +222,24 @@
     var p = preview;
     var duplicates = p.duplicates || 0;
     var canImport = Math.max(0, p.ok.length - duplicates);
+    // 需求④：统计本次导入的配件明细与字典外名称
+    var partRows = 0, partCustom = 0;
+    var catNames = ((S.getState().settings || {}).partCatalog || [])
+      .filter(function (x) { return x && x.active !== false; })
+      .map(function (x) { return x.name; });
+    (p.ok || []).forEach(function (t) {
+      (t.partsItems || []).forEach(function (it) {
+        partRows++;
+        if (catNames.indexOf(it.name) < 0) partCustom++;
+      });
+    });
     var html = '<div class="alert ' + (canImport ? 'ok' : duplicates ? 'warn' : 'err') + '">' +
       '<b>' + U.esc(p.fileName) + '</b>：可导入 <b>' + p.ok.length + '</b> 条' +
       (duplicates ? ' · 系统已有重复 <b>' + duplicates + '</b> 条（将跳过）' : '') +
       (p.errors.length ? ' · 失败 <b>' + p.errors.length + '</b> 条' : '') +
       (p.warnings.length ? ' · 提醒 <b>' + p.warnings.length + '</b> 项' : '') +
-      (p.skippedUnfinished ? ' · 跳过未完成巡检 <b>' + p.skippedUnfinished + '</b> 条' : '') + '</div>';
+      (p.skippedUnfinished ? ' · 跳过未完成巡检 <b>' + p.skippedUnfinished + '</b> 条' : '') +
+      (partRows ? ' · 配件明细 <b>' + partRows + '</b> 条（未登记名称 <b>' + partCustom + '</b> 条）' : '') + '</div>';
     html += '<div class="alert warn" style="margin-top:6px">仅导入“运维记录”；已识别并跳过 ' +
       U.esc(p.otherSheets.join('、') || '无其他工作表') + '，不会把操作审计混入工作日志。异常值保留原文并提醒，不自动修改教室、人员或故障字典。</div>';
     if (p.errors.length) {
@@ -233,10 +253,10 @@
         (p.warnings.length > 15 ? '<br>… 另有 ' + (p.warnings.length - 15) + ' 项，仍可按原值导入' : '') + '</div>';
     }
     if (p.ok.length) {
-      html += '<div class="preview-table" style="margin-top:8px"><table><thead><tr><th>源行</th><th>日志编号</th><th>时间</th><th>教室</th><th>故障类型</th><th>现象</th><th>状态</th><th>处理人</th></tr></thead><tbody>' +
+      html += '<div class="preview-table" style="margin-top:8px"><table><thead><tr><th>源行</th><th>日志编号</th><th>时间</th><th>教室</th><th>故障类型</th><th>现象</th><th>状态</th><th>处理人</th><th>配件</th></tr></thead><tbody>' +
         p.samples.slice(0, 8).map(function (item) {
           var t = item.ticket;
-          return '<tr><td>' + item.line + '</td><td class="t-no">' + U.esc(t.no) + '</td><td class="mono">' + U.esc(S.fmtFull(t.createdAt)) + '</td><td>' + U.esc(t.room || '—') + '</td><td>' + U.esc(t.fault) + '</td><td>' + U.esc(t.desc) + '</td><td>' + U.esc((S.STATUS[t.status] || {}).label || t.status) + '</td><td>' + U.esc(t.assignee || '—') + '</td></tr>';
+          return '<tr><td>' + item.line + '</td><td class="t-no">' + U.esc(t.no) + '</td><td class="mono">' + U.esc(S.fmtFull(t.createdAt)) + '</td><td>' + U.esc(t.room || '—') + '</td><td>' + U.esc(t.fault) + '</td><td>' + U.esc(t.desc) + '</td><td>' + U.esc((S.STATUS[t.status] || {}).label || t.status) + '</td><td>' + U.esc(t.assignee || '—') + '</td><td>' + U.esc(t.parts || '—') + '</td></tr>';
         }).join('') + '</tbody></table></div>';
     }
     html += '<div style="display:flex;gap:8px;margin-top:10px">' +

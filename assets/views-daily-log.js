@@ -311,6 +311,8 @@
     var selAssignee = preset._assignee || me || (duty[0] || '');
     var selHelpers = preset._helpers || null;  // null = 默认全选 duty - assignee
     var resultVal = preset._result || 'fixed';
+    var existingParts = preset.partsItems ||
+      (editNo && S.findTicket(editNo) ? (S.findTicket(editNo).partsItems || []) : []);
 
     var body = '<div class="dl-scope">' +
       '<div class="grid2">' +
@@ -347,6 +349,8 @@
         if (!ch) return '<div class="hint" style="color:var(--faint)">当天仅一名当班人员，无需协助人</div>';
         return '<div class="owner-pick" id="f-helpers">' + ch + '</div>';
       })() + '</div>' +
+      '<div class="fr"><label>配件 / 更换耗材<span class="lbl-note">选填，可增删多行</span></label>' +
+      (window.PartsEditor ? PartsEditor.render('dl-parts-add', existingParts) : '<div class="hint">配件组件未加载</div>') + '</div>' +
       '<div class="fr"><label>备注</label><input class="inp" id="f-note" placeholder="选填：需跟进事项、教师姓名、备件消耗等" value="' + S.esc(preset.note || '') + '"></div>' +
     '</div>';
     var foot = '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
@@ -538,9 +542,11 @@
       desc: gv('f-task').trim(),
       action: gv('f-result').trim(),
       remark: gv('f-note').trim(),
+      partsItems: (window.PartsEditor ? PartsEditor.read('dl-parts-add') : []),
       durationMin: (function () { var v = parseInt(gv('f-duration'), 10); return isNaN(v) ? 1 : Math.min(1440, Math.max(0, v)); })(),
       logType: 'repair'
     };
+    d.parts = S.partsText(d.partsItems);
     // 责任人：单选 chips；协助人：多选 chips（自动剔除责任人）
     d.assignee = pickedSingle('f-assignee') || (dutyOf(curDate)[0] || '');
     var hList = pickedOwners('f-helpers').filter(function (n) { return n !== d.assignee; });
@@ -565,7 +571,7 @@
           date: S.findTicket(editNo) ? S.findTicket(editNo).date : d.date,
           period: d.period, stage: d.stage, room: d.room, fault: d.fault, symptom: d.symptom,
           desc: d.desc, summary: d.desc.slice(0, 30), action: d.action, remark: d.remark,
-          durationMin: d.durationMin,
+          durationMin: d.durationMin, parts: d.parts, partsItems: d.partsItems,
           assignee: d.assignee, helpers: d.helpers,
           result: d.result, solved: d.solved, status: d.status
         });
@@ -863,6 +869,10 @@
       '<div class="fr"><label>原责任人</label><input class="inp" id="rh-owner" value="' + S.esc(t.assignee || '—') + '" readonly></div>' +
       '<div class="fr"><label>本次处理人</label><input class="inp" id="rh-handler" value="' + S.esc(currentHandlerName()) + '" readonly title="由服务端按登录账号自动记录，不可修改"></div>' +
       '<div class="fr"><label>后续责任人 / 改派（选填）</label><input class="inp" id="rh-next" placeholder="如需转交他人可填写；只记入本次流水，不改动原责任人"></div>' +
+      '<div class="fr"><label>本次新增配件<span class="lbl-note">选填；上一轮配件已保留在处置流水，不会被覆盖</span></label>' +
+      (window.PartsEditor ? PartsEditor.render('dl-parts-rh', []) +
+        ((t.partsItems || []).length ? '<div class="hint" style="margin-top:4px">上轮登记：' + S.esc(partsTextOf(t.partsItems)) + '</div>' : '')
+       : '<div class="hint">配件组件未加载</div>') + '</div>' +
       '<div class="alert info">本次填写会追加一条处置流水，之前所有处理记录都会完整保留；<b>原责任人不会被覆盖</b>；选择「已修复」后本记录将被锁定。</div>' +
       '</div>';
     U.openDrawer('再次填写处理结果 · ' + no, '', body,
@@ -877,7 +887,8 @@
     if (!action) { U.toast('请填写本次处理内容', 'warn'); return; }
     var payload = {
       result: result, action: action, nextAssignee: val('rh-next'),
-      followUpDate: val('rh-date'), followUpPlan: val('rh-plan')
+      followUpDate: val('rh-date'), followUpPlan: val('rh-plan'),
+      partsItems: (window.PartsEditor ? PartsEditor.read('dl-parts-rh') : [])
     };
     if (result === 'follow' && (!payload.followUpDate || !payload.followUpPlan)) {
       U.toast('待跟进必须填写预计跟进日与后续计划', 'warn'); return;
@@ -890,6 +901,7 @@
         // 需求①：原责任人 t.assignee 保持不动；只更新「最近处理人」冗余展示字段
         t.action = d.handling.action;
         t.detail = d.handling.detail; t.parts = d.handling.parts; t.helpers = d.handling.helpers;
+        if (d.handling.partsItems) t.partsItems = d.handling.partsItems;
         t.lastHandledAt = d.handling.at;
         t.lastHandledBy = d.handling.byName || d.handling.byDisplayName || '';
         t.handlingSeq = d.handlingSeq;
@@ -935,6 +947,8 @@
         if (!ch) return '<div class="hint" style="color:var(--faint)">当天仅一名当班人员，无需协助人</div>';
         return '<div class="owner-pick" id="b-helpers">' + ch + '</div>';
       })() + '</div>' +
+      '<div class="fr"><label>统一配件 / 更换耗材<span class="lbl-note">选填，应用到本次生成的每条日志</span></label>' +
+      (window.PartsEditor ? PartsEditor.render('dl-parts-batch', []) : '<div class="hint">配件组件未加载</div>') + '</div>' +
       '<div class="fr"><label>备注</label><input class="inp" id="b-note" placeholder="选填"></div>' +
     '</div>';
     var foot = '<span style="margin-right:auto;font-size:11.5px;color:var(--faint)" id="bCount2">将生成 0 条记录</span>' +
@@ -1004,13 +1018,14 @@
     var assignee = pickedSingle('b-assignee') || (dutyOf(curDate)[0] || '');
     var hList = pickedOwners('b-helpers').filter(function (n) { return n !== assignee; });
     var helpersStr = hList.join('，');
+    var partsItems = window.PartsEditor ? PartsEditor.read('dl-parts-batch') : [];
     if (!assignee) { U.toast('请选择责任人', 'warn'); return; }
     var ok = 0;
     rooms.forEach(function (room) {
       try {
         S.addLog({
           date: curDate, period: period, stage: stage, room: room, fault: fault, symptom: symptom,
-          desc: task, action: result, remark: note,
+          desc: task, action: result, remark: note, partsItems: partsItems,
           assignee: assignee, helpers: helpersStr,
           durationMin: 20, logType: 'repair',
           result: 'fixed', solved: true, status: 'closed'

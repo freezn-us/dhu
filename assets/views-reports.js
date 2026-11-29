@@ -73,11 +73,14 @@
         _fetchJson(base + '/summary?' + qs),
         _fetchJson(base + '/trend?' + qs + '&group=day'),
         _fetchJson(base + '/patrol?' + qs),
-        _fetchJson(base + '/device/summary')
+        _fetchJson(base + '/device/summary'),
+        // 需求④：配件统计单独容错，失败不阻塞主报表（降级为空卡片）
+        _fetchJson(base + '/parts?' + qs).catch(function () { return null; })
       ]).then(function (results) {
         if (seq !== _mainSeq) return;
         _apiCache = {
           summary: results[0], trend: results[1], patrol: results[2], device: results[3],
+          parts: results[4] || null,
           at: Date.now(), from: reqFrom, to: reqTo, stage: reqStage
         };
         _loading = false;
@@ -252,6 +255,7 @@
       (loading ? ' · <span style="color:#1677ff">正在从服务器加载最新数据...</span>' : (api ? ' · 数据实时基于服务器数据仓库自动汇总' : ' · 数据实时基于本地日志自动汇总（离线模式）')) + '</div></div>' +
       '<div class="head-acts"><button class="btn btn-ghost" onclick="Views.reports.exportPDF()">' + U.icon('file') + '导出 PDF 报告</button>' +
       '<button class="btn btn-ghost" onclick="Views.reports.exportCSV()">' + U.icon('download') + 'CSV 明细</button>' +
+      '<button class="btn btn-ghost" onclick="Views.reports.exportPartsCSV()">' + U.icon('download') + '配件明细 CSV</button>' +
       '<button class="btn btn-primary" onclick="Views.reports.exportXLSX()">' + U.icon('download') + '导出 Excel</button></div></div>' +
 
       '<div class="toolbar"><span style="font-size:12px;color:#8f959e">统计区间</span><div class="period-chips">' +
@@ -344,7 +348,34 @@
       // ========== 新增：设备台账 ==========
       '<div class="card"><div class="card-head"><h3>' + U.icon('server') + '设备台账</h3>' +
       (device ? '<span class="more">在册 <b>' + device.total + '</b> 台 · 已过保 <b>' + (device.warranty || {})['已过保'] + '</b> · 90天内到期 <b>' + (device.warranty || {})['90天内到期'] + '</b></span>' : '') + '</div>' +
-      (device ? _renderDeviceBlock(device) : '<div class="empty">正在加载设备台账数据...</div>') + '</div>';
+      (device ? _renderDeviceBlock(device) : '<div class="empty">正在加载设备台账数据...</div>') + '</div>' +
+
+      // ========== 需求④：配件消耗 ==========
+      _renderPartsBlock(api ? api.parts : null);
+  }
+
+  function _renderPartsBlock(p) {
+    var head = '<div class="card" style="margin-bottom:16px"><div class="card-head"><h3>' + U.icon('bag') + '配件消耗</h3>' +
+      (p ? '<span class="more">共 <b>' + (p.totalQty || 0) + '</b> 件 · 涉及 <b>' + (p.totalTickets || 0) + '</b> 条日志' +
+        ((p.unregistered || []).length ? ' · <span style="color:#d46b08">未登记名称 ' + p.unregistered.length + ' 种</span>' : '') + '</span>' : '') + '</div>';
+    if (!p) return head + '<div class="empty">配件统计暂时不可用，请稍后重试或缩小统计区间</div></div>';
+    var rows = (p.byPart || []).slice(0, 10);
+    var unreg = (p.unregistered || []).slice(0, 8);
+    var max = Math.max(1, rows.length ? rows[0].qty : 1);
+    return head + '<div class="row-2" style="gap:22px"><div>' +
+      '<div style="font-size:11px;color:#8f959e;margin-bottom:9px">配件消耗 TOP</div>' +
+      (rows.length ? '<div class="bars">' + rows.map(function (x) {
+        return '<div class="bar-row"><span class="lb">' + U.esc(x.name) + '</span>' +
+          '<span class="track"><i style="width:' + Math.round(x.qty / max * 100) + '%;background:linear-gradient(90deg,#ffd591,#fa8c16)"></i></span>' +
+          '<span class="n">' + x.qty + '</span></div>';
+      }).join('') + '</div>' : '<div class="empty">当前区间暂无配件记录</div>') + '</div><div>' +
+      '<div style="font-size:11px;color:#8f959e;margin-bottom:9px">未登记配件（不在基础配置字典）</div>' +
+      (unreg.length ? '<table class="report-table"><thead><tr><th>名称</th><th>数量</th></tr></thead><tbody>' +
+        unreg.map(function (x) { return '<tr><td>' + U.esc(x.name) + '</td><td>' + x.qty + '</td></tr>'; }).join('') +
+        '</tbody></table><div class="hint" style="margin-top:6px">建议到「基础配置 → 配件字典」补录，后续统计会更准确。</div>'
+       : '<div class="empty">无未登记配件</div>') + '</div></div>' +
+      '<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="Views.reports.exportPartsCSV()">下载配件明细 CSV</button> ' +
+      '<span class="hint">统计口径与工单报表的日期 / 阶段筛选一致，数据来自服务端配件明细表。</span></div></div>';
   }
 
   function _renderPatrolBlock(p) {
@@ -483,6 +514,7 @@
       { name: '教室TOP', rows: [['教室', '日志数']].concat(s.roomList.map(function (t) { return [t.name, t.count]; })), widths: [16, 12] },
       { name: '工程师工作量', rows: [['工程师', '处理', '已处理', '已记录', '平均处理（分）', '满意度']].concat(s.engineers.map(function (e) { return [e.name, e.total, e.resolved, e.closed, e.handleAvg == null ? '—' : e.handleAvg, e.sat == null ? '—' : e.sat.toFixed(1)]; })), widths: [14, 10, 10, 10, 18, 10] },
       _scheduleSheetRows(),
+      _partsSheetRows(),
       { name: '日志明细', rows: S.exportRows(s.list), widths: [22, 18, 12, 14, 10, 10, 14, 16, 40, 10, 10, 10, 12, 18, 18, 18, 36, 16, 10, 18, 12, 10, 18, 24, 10] }
     ];
   }
@@ -495,6 +527,30 @@
     var s = _clientStats();
     U.downloadCSV('运维日志明细_' + from + '_' + to + '.csv', S.exportRows(s.list));
     U.toast('CSV 已导出，可用 Excel 打开', 'ok');
+  }
+  // 需求④：配件消耗 sheet（数据来自服务端 /api/report/parts）
+  function _partsSheetRows() {
+    var p = (_apiCache && _apiCache.parts) || null;
+    var rows = [['配件名称', '数量', '涉及记录', '是否未登记']];
+    if (p && p.byPart) p.byPart.forEach(function (x) {
+      rows.push([x.name, x.qty, x.tickets, x.custom ? '是' : '']);
+    });
+    return { name: '配件消耗', rows: rows, widths: [24, 12, 14, 14] };
+  }
+  function exportPartsCSV() {
+    var qs = 'from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) +
+      (stage ? '&stage=' + encodeURIComponent(stage) : '');
+    fetch('/api/report/parts.csv?' + qs, { headers: _authHeaders() }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.blob();
+    }).then(function (blob) {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = '配件消耗明细_' + from + '_' + to + '.csv';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+      U.toast('配件明细 CSV 已导出', 'ok');
+    }).catch(function (e) { U.toast('导出失败：' + e.message, 'err'); });
   }
 
   // ---------- PDF 报告 ----------
@@ -739,7 +795,7 @@
     render: render,
     afterRender: renderAfter,
     applyPeriod: applyPeriod, setDate: setDate, setStage: setStage,
-    exportXLSX: exportXLSX, exportCSV: exportCSV, exportPDF: exportPDF,
+    exportXLSX: exportXLSX, exportCSV: exportCSV, exportPartsCSV: exportPartsCSV, exportPDF: exportPDF,
     buildAnalysis: buildAnalysis, renderPdfReport: renderPdfReport,
     retrySchedule: function () { _invalidateSchedule(); App.render(); },
     gotoNearestSchedule: gotoNearestSchedule,
