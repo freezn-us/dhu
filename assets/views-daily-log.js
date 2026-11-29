@@ -62,16 +62,8 @@
   }
 
   function dutyOf(date) {
-    var sched = (S.getState().settings.schedule || {})[date] || [];
-    if (sched.length) return sched.slice();
-    try {
-      var all = JSON.parse(localStorage.getItem(DUTY_KEY) || '{}');
-      if (all[date] && all[date].length) return all[date];
-    } catch (e) {}
-    var engs = S.getState().settings.engineers.filter(function (e) { return e.active !== false; });
-    var names = engs.slice(0, 3).map(function (e) { return e.name; });
-    if (App.role().key === 'engineer' && names.indexOf(App.role().name) < 0) names.unshift(App.role().name);
-    return names;
+    // 当班口径统一到 Store.getDuty（与服务端 _duty_of 一致），避免两处兜底不一致
+    return S.getDuty(date);
   }
   // 只隐藏真正「尚未填报」的单子；未解决 / 待跟进的日志同样在日志表中展示
   function openLogs(date) {
@@ -114,6 +106,8 @@
   // 普通用户仅可修改/删除当天的日志（不限填报人；巡检记录始终不可改）
   function canModify(t) {
     if (!t || S.isPatrolLog(t)) return false;
+    // 已修复 / 已取消 / locked 一律锁定；管理员也只能走「更正」入口
+    if (t.locked || t.status === 'closed' || t.status === 'cancelled') return false;
     if (S.isAdmin()) return true;
     return (t.date || S.fmtDate(t.createdAt)) === S.fmtDate(S.nowLocal());
   }
@@ -199,6 +193,9 @@
         pagerHtml(pendPage, pendPages, 'pendPageTo') +
       '</div></div>' : '') +
 
+      // 遗留未结区：异步拉取服务端确认清单后填充（确认状态是业务数据，不能靠前端猜）
+      '<div id="dl-carry"></div>' +
+
       // 待跟进报修
       (following.length ? '<div class="pending-bar waiting"><div class="hd">' + U.icon('clock') + '待跟进报修单<span class="n">' + following.length + '</span>' +
         '<a onclick="App.go(\'tickets\')">全部记录 →</a></div><div class="pd-list">' +
@@ -240,6 +237,7 @@
         '</div>' +
       '</aside></div>' +
     '</div>';
+    setTimeout(loadCarry, 30);
     return html;
   }
 
@@ -726,6 +724,136 @@
     }, no);
   }
 
+  // ---------- 遗留未结 · 每日值班确认 ----------
+  var carryData = null;
+
+  function loadCarry() {
+    var box = document.getElementById('dl-carry');
+    if (!box) return;
+    box.innerHTML = '<div class="pending-bar waiting"><div class="hd">遗留未结 · 正在加载…</div></div>';
+    S.dailyAckList(curDate).then(function (d) {
+      carryData = d;
+      renderCarry(box, d);
+    }, function (e) {
+      box.innerHTML = '<div class="pending-bar"><div class="hd">遗留未结清单加载失败：' + S.esc(e.message) + '</div></div>';
+    });
+  }
+
+  function renderCarry(box, d) {
+    var items = d.items || [];
+    var waiting = items.filter(function (i) { return i.ackState === 'pending'; });
+    var done = items.filter(function (i) { return i.ackState === 'confirmed'; });
+    var isToday = curDate === S.fmtDate(S.nowLocal());
+    var h = '<div class="pending-bar waiting"><div class="hd">' + U.icon('clock') +
+      '遗留未结 · 未解决事项<span class="n">' + items.length + '</span>' +
+      '<span style="margin-left:10px;font-weight:400">待确认 <b style="color:var(--red)">' + waiting.length +
+      '</b> · 已确认 ' + done.length + '</span>' +
+      (isToday && waiting.length ? '<button class="btn btn-primary btn-sm" style="margin-left:auto" onclick="Views.dailyLog.ackAll()">一键全部已知悉（' + waiting.length + '）</button>' : '') +
+      '</div>';
+    if (!items.length) {
+      box.innerHTML = h + '<div class="pd-list"><div class="pd-item">今天没有历史未解决事项</div></div></div>';
+      return;
+    }
+    h += '<div class="pd-list">';
+    items.forEach(function (i) {
+      var conf = i.ackState === 'confirmed';
+      h += '<div class="pd-item"' + (conf ? ' style="opacity:.6"' : '') + '>' +
+        '<span class="no">' + S.esc(i.no) + '</span>' +
+        '<span class="room">' + S.esc(i.room || '—') + '</span>' +
+        '<span class="desc">' + S.esc(i.fault || '') + ' · 已挂账 ' + i.days + ' 天' +
+          (i.lastHandling ? ' · 上次：' + S.esc(i.lastHandling) : '') + '</span>' +
+        '<span class="tm">' + S.esc(i.unfixedSince) + (i.lastBy ? ' · ' + S.esc(i.lastBy) : '') + '</span>' +
+        (conf ? '<span class="tag">' + S.esc(i.ackBy || '') + ' 已确认</span>'
+              : (isToday ? '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.ackOne(\'' + S.esc(i.no) + '\')">已知悉</button>' : '')) +
+        '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.detail(\'' + S.esc(i.no) + '\')">查看</button>' +
+        (isToday ? '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.rehandle(\'' + S.esc(i.no) + '\')">再次填写结果</button>' : '') +
+        '</div>';
+    });
+    h += '</div><div style="padding:6px 12px;font-size:11px;color:var(--faint)">' +
+      '确认只表示当日值班人员已知悉，不改变记录状态、不重置挂账天数、不计入当日工作量；仅「已修复」才退出本清单。</div></div>';
+    box.innerHTML = h;
+  }
+
+  function ackOne(no) {
+    S.ackDaily([no], curDate).then(function (d) {
+      U.toast(d.inserted ? '已记录：已知悉' : '今日已确认过', 'ok');
+      loadCarry();
+    }, function (e) { U.toast(e.message || '确认失败', 'err'); });
+  }
+
+  function ackAll() {
+    var waiting = ((carryData && carryData.items) || []).filter(function (i) { return i.ackState === 'pending'; });
+    if (!waiting.length) { U.toast('没有待确认记录', 'warn'); return; }
+    if (!window.confirm('将对 ' + waiting.length + ' 条未解决记录逐条登记「已知悉」。\n确认只表示今日已看到并认领，不改变记录状态。是否继续？')) return;
+    S.ackDaily(waiting.map(function (i) { return i.no; }), curDate).then(function (d) {
+      U.toast('已确认 ' + d.inserted + ' 条（重复 ' + d.skipped + ' 条）', 'ok');
+      loadCarry();
+    }, function (e) { U.toast(e.message || '批量确认失败', 'err'); });
+  }
+
+  function onRhResultChange() {
+    var v = (document.getElementById('rh-result') || {}).value;
+    var box = document.getElementById('rh-follow');
+    if (box) box.style.display = (v === 'follow') ? '' : 'none';
+  }
+
+  function rehandle(no) {
+    var t = S.findTicket(no);
+    if (!t) { U.toast('记录不存在', 'warn'); return; }
+    if (t.locked || t.status === 'closed' || t.status === 'cancelled') {
+      U.toast('该记录已结案并锁定', 'warn'); return;
+    }
+    var body = '<div class="dl-scope">' +
+      '<div class="fr"><label>处理结论 <b>*</b></label><select class="inp" id="rh-result" onchange="Views.dailyLog.onRhResultChange()">' +
+      '<option value="unfixed">未解决（继续挂账，每天需值班确认）</option>' +
+      '<option value="follow">待跟进（有后续计划，按跟进日提醒）</option>' +
+      '<option value="fixed">已修复（流程结束并锁定）</option></select></div>' +
+      '<div class="fr"><label>本次处理内容 <b>*</b></label><textarea class="inp" id="rh-action" placeholder="写清本次做了什么、结果如何"></textarea></div>' +
+      '<div id="rh-follow" style="display:none">' +
+      '<div class="fr"><label>预计跟进日 <b>*</b></label><input class="inp" type="date" id="rh-date"></div>' +
+      '<div class="fr"><label>后续计划 <b>*</b></label><input class="inp" id="rh-plan" placeholder="如：等厂商寄送主板"></div></div>' +
+      '<div class="fr"><label>责任人</label><input class="inp" id="rh-assignee" value="' + S.esc(t.assignee || meName() || '') + '"></div>' +
+      '<div class="alert info">本次填写会追加一条处置流水，之前所有处理记录都会完整保留；选择「已修复」后本记录将被锁定。</div>' +
+      '</div>';
+    U.openDrawer('再次填写处理结果 · ' + no, '', body,
+      '<button class="btn btn-ghost" onclick="UI.closeDrawer()">取消</button>' +
+      '<button class="btn btn-primary" onclick="Views.dailyLog.submitRehandle(\'' + S.esc(no) + '\')">提交本次结果</button>');
+  }
+
+  function submitRehandle(no) {
+    var val = function (id) { return ((document.getElementById(id) || {}).value || '').trim(); };
+    var result = val('rh-result') || 'unfixed';
+    var action = val('rh-action');
+    if (!action) { U.toast('请填写本次处理内容', 'warn'); return; }
+    var payload = {
+      result: result, action: action, assignee: val('rh-assignee'),
+      followUpDate: val('rh-date'), followUpPlan: val('rh-plan')
+    };
+    if (result === 'follow' && (!payload.followUpDate || !payload.followUpPlan)) {
+      U.toast('待跟进必须填写预计跟进日与后续计划', 'warn'); return;
+    }
+    S.handlingSubmit(no, payload).then(function (d) {
+      var t = S.findTicket(no);
+      if (t && d.handling) {
+        t.status = d.status; t.result = d.result; t.currentResult = d.result;
+        t.locked = (d.status === 'closed'); t.solved = (d.status === 'closed');
+        t.action = d.handling.action; t.assignee = d.handling.assignee;
+        t.detail = d.handling.detail; t.parts = d.handling.parts; t.helpers = d.handling.helpers;
+        t.lastHandledAt = d.handling.at; t.lastHandledBy = d.handling.byName;
+        t.handlingSeq = d.handlingSeq;
+        if (!Array.isArray(t.handlingRecords)) t.handlingRecords = [];
+        t.handlingRecords.push(d.handling);
+        if (d.status === 'unfixed' && !t.unfixedSince) t.unfixedSince = d.handling.date;
+        if (d.status === 'follow') { t.followUpDate = d.handling.followUpDate; t.followUpPlan = d.handling.followUpPlan; }
+        if (d.status === 'closed') t.closedAt = d.handling.at;
+      }
+      U.toast(result === 'fixed' ? '已修复，记录已锁定' : '已追加本次处置流水', 'ok');
+      UI.closeDrawer();
+      refresh();
+      loadCarry();
+    }, function (e) { U.toast(e.message || '保存失败', 'err'); });
+  }
+
   // ---------- 批量录入 ----------
   function openBatch(period) {
     var duty = dutyOf(curDate);
@@ -902,7 +1030,8 @@
     }) : [];
 
     // 来源与流转时间线
-    var done = t.status === 'closed' || t.status === 'waiting';
+    var done = t.status === 'closed' || t.status === 'waiting' ||
+               t.status === 'unfixed' || t.status === 'follow';
     var flow = patrol ? [
       ['固定巡检项（系统预置）', '每日自动生成', 'done', ''],
       ['当班人员逐项确认', '责任人：' + (t.assignee || '—'), 'cur', S.fmtFull(t.createdAt)]
@@ -930,7 +1059,20 @@
       '</div></div>' +
       '<div class="drawer-sec"><h4>工作内容（故障现象）</h4><div class="box">' + S.esc(t.summary || t.desc || '—') + '</div></div>' +
       (t.detail ? '<div class="drawer-sec"><h4>处理过程</h4><div class="box">' + S.esc(t.detail) + '</div></div>' : '') +
-      (t.action ? '<div class="drawer-sec"><h4>处理结果</h4><div class="box ok">' + S.esc(t.action) + '</div></div>' : '') +
+      (t.action ? '<div class="drawer-sec"><h4>处理结果（当前）</h4><div class="box ok">' + S.esc(t.action) + '</div></div>' : '') +
+      (function () {
+        var hist = t.handlingRecords || [];
+        if (!hist.length) return '';
+        return '<div class="drawer-sec"><h4>处置流水（' + hist.length + ' 次 · 只追加不覆盖）</h4><div class="timeline">' +
+          hist.slice().reverse().map(function (r) {
+            var lbl = r.result === 'fixed' ? '已修复' : (r.result === 'unfixed' ? '未解决' : '待跟进');
+            return '<div class="tl"><div class="d done"></div><div>' +
+              '<div class="tt">第 ' + (r.seq || '?') + ' 次 · ' + lbl + ' · ' + S.esc(r.byName || '') + '</div>' +
+              '<div class="ww">' + S.esc(r.action || '—') +
+              (r.followUpPlan ? '（后续：' + S.esc(r.followUpPlan) + '）' : '') + '</div>' +
+              '<div class="tmm">' + S.esc(r.at || '') + '</div></div></div>';
+          }).join('') + '</div></div>';
+      })() +
       (t.remark ? '<div class="drawer-sec"><h4>备注</h4><div class="box">' + S.esc(t.remark) + '</div></div>' : '') +
       (same.length ?
         '<div class="drawer-sec"><h4>同日同故障同处理（' + same.length + ' 条）</h4><div class="same-list">' +
@@ -956,6 +1098,9 @@
       }).join('') + '</div></div>',
       '<button class="btn btn-ghost" onclick="Views.dailyLog.copyLog(\'' + S.esc(t.no) + '\')">复制</button>' +
       '<button class="btn btn-ghost" onclick="UI.closeDrawer()">关闭</button>' +
+      (S.isUnfixed(t) || S.isFollow(t) ?
+        '<button class="btn btn-ghost" onclick="Views.dailyLog.ackOne(\'' + S.esc(t.no) + '\')">已知悉</button>' +
+        '<button class="btn btn-primary" onclick="UI.closeDrawer();Views.dailyLog.rehandle(\'' + S.esc(t.no) + '\')">再次填写结果</button>' : '') +
       (['new', 'assigned', 'processing'].indexOf(t.status) >= 0 ?
         '<button class="btn btn-primary" onclick="UI.closeDrawer();Views.dailyLog.fillTicket(\'' + S.esc(t.no) + '\')">填报</button>' : ''));
   }
@@ -1016,6 +1161,8 @@
     saveAdd: saveAdd, syncSub: syncSub, checkRoom: checkRoom, filterQk: filterQk, useQkInForm: useQkInForm,
     stepDuration: stepDuration, setDuration: setDuration, syncDuration: syncDuration,
     fillTicket: fillFromTicket, onAssigneeChanged: onAssigneeChanged,
+    loadCarry: loadCarry, ackOne: ackOne, ackAll: ackAll, rehandle: rehandle,
+    submitRehandle: submitRehandle, onRhResultChange: onRhResultChange,
     batch: openBatch, parseRooms: parseRooms, doBatch: doBatch,
     filterBatchQk: filterBatchQk, useQkInBatch: useQkInBatch,
     pendPageTo: pendPageTo, followPageTo: followPageTo,

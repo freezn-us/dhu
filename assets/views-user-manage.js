@@ -5,16 +5,23 @@
   var users = [];
   var groups = [];
   var perms = [];
+  var bindings = {};
+  var engineerNames = [];
   var activeTab = 'users';
   var loading = false;
 
   function refresh() {
     loading = true;
     App.render();
-    return Promise.all([S.listPermissions(), S.listUsers(), S.listGroups()]).then(function (arr) {
+    return Promise.all([S.listPermissions(), S.listUsers(), S.listGroups(),
+      S.engineerBindings().catch(function () { return { users: [], engineers: [] }; })
+    ]).then(function (arr) {
       perms = arr[0].permissions || [];
       users = arr[1].users || [];
       groups = arr[2].groups || [];
+      bindings = {};
+      ((arr[3] || {}).users || []).forEach(function (b) { bindings[b.name] = b.engineerName || ''; });
+      engineerNames = (arr[3] || {}).engineers || [];
       loading = false;
       App.render();
     }).catch(function (e) {
@@ -69,7 +76,10 @@
         (u.is_admin ? ' <span class="tag" style="background:#fff7e6;color:#d46b08">管理员</span>' : '') +
         (u.active === false ? ' <span class="tag" style="background:#f4f5f7;color:#8f959e">已停用</span>' : '') +
         '</div>' +
-        '<div class="meta">角色：' + U.esc(u.role || '—') + ' · 所属组：' + U.esc(groupNames) + ' · 可访问菜单 ' + eff.length + ' 项</div></div>' +
+        '<div class="meta">角色：' + U.esc(u.role || '—') + ' · 所属组：' + U.esc(groupNames) +
+        ' · 可访问菜单 ' + eff.length + ' 项 · 绑定工程师：' +
+        (bindings[u.name] ? U.esc(bindings[u.name]) : '<span style="color:#d46b08">未绑定</span>') +
+        ' <button class="btn btn-ghost btn-sm" onclick="Views.userManage.editBind(\'' + U.esc(u.name) + '\')">设置</button></div></div>' +
         '<div class="acts">' +
         '<button title="配置菜单权限" onclick="Views.userManage.editPerms(\'' + U.esc(u.name) + '\')">' + U.icon('check', 14) + '</button>' +
         '<button title="加入用户组" onclick="Views.userManage.editGroups(\'' + U.esc(u.name) + '\')">' + U.icon('users', 14) + '</button>' +
@@ -81,7 +91,27 @@
     return '<div class="card"><div class="card-head"><h3>' + U.icon('users') + '用户账号</h3>' +
       '<span class="more"><button class="btn btn-primary btn-sm" onclick="Views.userManage.addUser()">' + U.icon('plus') + '新增用户</button></span></div>' +
       '<div class="cfg-list" style="max-height:560px">' + rows + '</div>' +
-      '<div class="hint">用户名须取自「基础配置 · 工程师名单」，一名工程师对应一个账号；系统仅保留 admin 一个超级管理员。普通用户的权限 = 个人勾选的权限 ∪ 所在用户组的权限。</div></div>';
+      '<div class="hint">用户名须取自「基础配置 · 工程师名单」，一名工程师对应一个账号；系统仅保留 admin 一个超级管理员。普通用户的权限 = 个人勾选的权限 ∪ 所在用户组的权限。「绑定工程师」用于每日工作日志的「已知悉」确认，未绑定账号无法确认。</div></div>';
+  }
+
+  // 绑定登录账号到「工程师名单」真实姓名（每日挂账确认记到正确的人）
+  function editBind(name) {
+    var cur = bindings[name] || '';
+    var opts = '<option value="">（解除绑定）</option>' + engineerNames.map(function (n) {
+      return '<option value="' + U.esc(n) + '"' + (n === cur ? ' selected' : '') + '>' + U.esc(n) + '</option>';
+    }).join('');
+    U.modal('绑定工程师姓名 · ' + name,
+      '<div class="form-row"><label>工程师姓名</label><select class="input" id="um-bind">' + opts + '</select></div>' +
+      '<div class="hint">每日工作日志的「已知悉」确认需要记到真实值班人员；请选择「基础配置 · 工程师名单」中的姓名。未绑定的账号无法确认，绑定了但不在当天排班名单中的账号也会被拦截。</div>',
+      '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button><button class="btn btn-primary" id="um-bind-save">保存</button>');
+    document.getElementById('um-bind-save').onclick = function () {
+      var v = document.getElementById('um-bind').value;
+      S.bindEngineer(name, v).then(function () {
+        U.toast(v ? '已绑定：' + v : '已解除绑定', 'ok');
+        UI.closeModal();
+        refresh();
+      }, function (e) { U.toast(e.message || '绑定失败', 'err'); });
+    };
   }
 
   // 角色选项来自基础配置；current 不在列表时补入避免丢失
@@ -322,7 +352,7 @@
   var vm = {
     render: render, mount: mount, switchTab: switchTab,
     addUser: addUser, resetPwd: resetPwd, toggleActive: toggleActive, removeUser: removeUser,
-    editPerms: editPerms, editGroups: editGroups,
+    editPerms: editPerms, editGroups: editGroups, editBind: editBind,
     addGroup: addGroup, renameGroup: renameGroup, removeGroup: removeGroup,
     editGroupPerms: editGroupPerms, editMembers: editMembers, refresh: refresh
   };

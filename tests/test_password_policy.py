@@ -73,6 +73,8 @@ def read_initial_pwd(tmp):
 PORT = free_port()
 TMP_DIR = tempfile.mkdtemp(prefix='dhu_pwdtest_')
 DB = os.path.join(TMP_DIR, 'dhu_ops.db')
+# 测试隔离：临时目录自带有效试用授权，避免服务回退命中项目根目录的跨机器失效授权
+sys.path.insert(0, ROOT); __import__('license_key')._make_trial(TMP_DIR)
 env = os.environ.copy()
 env.pop('DHU_OPS_INITIAL_ADMIN_PWD', None)  # 走真实随机口令路径
 env['DHU_OPS_PORT'] = str(PORT)

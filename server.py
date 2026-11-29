@@ -307,6 +307,25 @@ def init_db():
               'ip TEXT, '
               'ua TEXT)')
     c.execute('CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts)')
+    # 每日挂账确认：未解决事项每天由当班人员点一次「已知悉」，只追加、不改业务状态。
+    # 独立表而非 state JSON，避免每天追加把整份状态反复全量重写。
+    c.execute("CREATE TABLE IF NOT EXISTS daily_acks ("
+              "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+              "date TEXT NOT NULL, "
+              "period TEXT NOT NULL DEFAULT 'all', "
+              "ticket_no TEXT NOT NULL, "
+              "ack_user TEXT NOT NULL, "
+              "ack_name TEXT NOT NULL, "
+              "duty_source TEXT NOT NULL, "
+              "ack_at TEXT NOT NULL, "
+              "source TEXT NOT NULL DEFAULT 'manual', "
+              "late INTEGER NOT NULL DEFAULT 0, "
+              "late_reason TEXT NOT NULL DEFAULT '', "
+              "ip TEXT NOT NULL DEFAULT '')")
+    c.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_acks_unique '
+              'ON daily_acks(date, period, ticket_no)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_daily_acks_ticket ON daily_acks(ticket_no)')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_daily_acks_date ON daily_acks(date)')
     # 权限系统相关表
     c.execute('CREATE TABLE IF NOT EXISTS user_groups ('
               'id INTEGER PRIMARY KEY AUTOINCREMENT, '
@@ -332,6 +351,9 @@ def init_db():
         c.execute('ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1')
     if 'display_name' not in cols:
         c.execute('ALTER TABLE users ADD COLUMN display_name TEXT')
+    # 登录账号绑定「工程师名单」里的真实姓名，用于每日挂账确认记到正确的人
+    if 'engineer_name' not in cols:
+        c.execute('ALTER TABLE users ADD COLUMN engineer_name TEXT')
     # 升级：首次登录强制改密标记（老用户默认 0，不强制全站改密）
     if 'must_change_pwd' not in cols:
         c.execute('ALTER TABLE users ADD COLUMN must_change_pwd INTEGER NOT NULL DEFAULT 0')
@@ -1673,6 +1695,9 @@ def put_state(user):
     raw = json.dumps(obj, ensure_ascii=False)
     conn = get_db()
     try:
+        # 并发修复：从读取 rev 到写回全程持有写锁，杜绝「读 rev → 校验 → UPSERT」
+        # 之间被其他连接插入写入，导致静默覆盖（实测 12 并发写只剩 1 份）。
+        conn.execute('BEGIN IMMEDIATE')
         row = conn.execute('SELECT json, rev FROM state WHERE id = 1').fetchone()
         cur_rev = row['rev'] if row else 0
         # 服务端权限校验：按本次实际发生变化的顶层域检查菜单权限点。
@@ -1687,6 +1712,7 @@ def put_state(user):
                 old_obj = {}
         denied = denied_state_fields(user, old_obj, obj, has_old=bool(row))
         if denied:
+            conn.rollback()
             return jsonify({'error': '没有权限修改「%s」，请联系管理员开通对应菜单权限'
                                      % '、'.join(denied), 'denied': denied}), 403
         if base_rev is not None:
@@ -1701,14 +1727,22 @@ def put_state(user):
                 except (ValueError, TypeError):
                     latest_obj = {}
                 latest_obj['rev'] = latest['rev'] if latest else 0
+                conn.rollback()
                 return jsonify({'error': '数据已被其他客户端更新，请刷新后重试',
                                 'conflict': True, 'rev': cur_rev, 'state': latest_obj}), 409
         new_rev = cur_rev + 1
         t_start = time.time()
-        conn.execute('INSERT INTO state (id, json, updated_at, rev) VALUES (1, ?, ?, ?) '
-                     'ON CONFLICT(id) DO UPDATE SET json = excluded.json, '
-                     'updated_at = excluded.updated_at, rev = excluded.rev',
-                     (raw, time.strftime('%Y-%m-%dT%H:%M:%S'), new_rev))
+        ts = time.strftime('%Y-%m-%dT%H:%M:%S')
+        if row:
+            cur = conn.execute('UPDATE state SET json=?, updated_at=?, rev=? '
+                               'WHERE id=1 AND rev=?', (raw, ts, new_rev, cur_rev))
+            if cur.rowcount != 1:
+                conn.rollback()
+                return jsonify({'error': '数据已被其他客户端更新，请刷新后重试',
+                                'conflict': True, 'rev': cur_rev}), 409
+        else:
+            conn.execute('INSERT INTO state (id, json, updated_at, rev) VALUES (1, ?, ?, ?)',
+                         (raw, ts, new_rev))
         # state JSON 与 mart 表在同一事务中提交：任一步失败就整体回滚，
         # 不能出现「接口返回成功、数据实际没保存」的静默丢数据。
         try:
@@ -1724,6 +1758,405 @@ def put_state(user):
     finally:
         conn.close()
     return jsonify({'ok': True, 'rev': new_rev})
+
+
+# ---------- 每日挂账确认（独立表，只追加、不改业务状态） ----------
+# 设计要点：确认 ≠ 处置。点「已知悉」只写 daily_acks，不改 ticket 状态、
+# 不产生处置流水、不重置挂账天数、不计入当日工作量、不复制主档。
+ACK_SCOPE = 'day'   # day = 一天一次；预留 period 支持三班倒
+ACK_MODE = 'any'    # any = 任一当班人员确认即可
+
+
+def _ack_date(s):
+    """确认日期：默认今天，禁止未来日期，非法输入回落今天。"""
+    today = time.strftime('%Y-%m-%d')
+    s = str(s or '').strip()
+    if not s:
+        return today
+    try:
+        datetime.date.fromisoformat(s)
+    except ValueError:
+        return today
+    return s if s <= today else today
+
+
+def _state_obj(conn):
+    row = conn.execute('SELECT json, rev FROM state WHERE id=1').fetchone()
+    if not row:
+        return {}, 0
+    try:
+        obj = json.loads(row['json'])
+        if not isinstance(obj, dict):
+            obj = {}
+    except (ValueError, TypeError):
+        obj = {}
+    return obj, row['rev']
+
+
+def _duty_of(obj, date):
+    """当班名单：settings.schedule[date] 优先，无排班时全部启用工程师兜底。"""
+    st = obj.get('settings') or {}
+    names = (st.get('schedule') or {}).get(date) or []
+    if names:
+        return [str(n) for n in names], 'schedule'
+    eng = st.get('engineers') or []
+    out = [str(e.get('name')) for e in eng
+           if isinstance(e, dict) and e.get('name') and e.get('active') is not False]
+    return out, 'fallback'
+
+
+def _carry_items(obj, date, conn):
+    """历史未解决事项（兼容旧 waiting + result=unfixed）+ 当日确认状态。"""
+    out = []
+    for t in obj.get('tickets') or []:
+        if not isinstance(t, dict):
+            continue
+        status = t.get('status')
+        if not (status == 'unfixed' or (status == 'waiting' and t.get('result') == 'unfixed')):
+            continue
+        created = str(t.get('createdAt') or '')[:10]
+        if not created or created >= date:
+            continue
+        since = str(t.get('unfixedSince') or created)[:10]
+        try:
+            days = max(0, (datetime.date.fromisoformat(date) - datetime.date.fromisoformat(since)).days)
+        except ValueError:
+            days = 0
+        hist = t.get('handlingRecords') or []
+        last = hist[-1] if hist and isinstance(hist[-1], dict) else {}
+        out.append({
+            'no': t.get('no') or '', 'room': t.get('room') or '',
+            'fault': t.get('fault') or '', 'unfixedSince': since, 'days': days,
+            'lastHandling': str(last.get('action') or t.get('action') or '')[:120],
+            'lastBy': str(last.get('byName') or t.get('assignee') or ''),
+            'count': len(hist),
+        })
+    ack_rows = conn.execute(
+        'SELECT ticket_no, ack_name, ack_at, source, late FROM daily_acks '
+        'WHERE date=? AND period=?', (date, 'all')).fetchall()
+    acks = dict((r['ticket_no'], r) for r in ack_rows)
+    for it in out:
+        a = acks.get(it['no'])
+        it['ackState'] = 'confirmed' if a else 'pending'
+        if a:
+            it['ackBy'] = a['ack_name']
+            it['ackAt'] = a['ack_at']
+            it['ackSource'] = a['source']
+    out.sort(key=lambda x: (-x['days'], x['no']))
+    duty, duty_source = _duty_of(obj, date)
+    return out, duty, duty_source
+
+
+def _ack_identity(conn, user, duty, duty_source):
+    """成功返回 (工程师姓名, None)；拒绝返回 (None, 403 文案)。"""
+    row = conn.execute('SELECT display_name, engineer_name, is_admin FROM users WHERE name=?',
+                       (user,)).fetchone()
+    is_admin = bool(row and row['is_admin'])
+    bound = str((row['engineer_name'] if row else '') or '').strip()
+    if is_admin:
+        return (bound or str((row['display_name'] if row else '') or user)), None
+    if not bound:
+        return None, '账号未绑定工程师姓名，请联系管理员在「基础配置 → 用户管理」中绑定'
+    if duty_source == 'schedule' and duty and bound not in duty:
+        return None, '今日当班人员为：%s' % '、'.join(duty)
+    return bound, None
+
+
+def _ack_insert(conn, date, no, user, name, duty_source, source, late=0, reason=''):
+    cur = conn.execute(
+        'INSERT OR IGNORE INTO daily_acks '
+        '(date, period, ticket_no, ack_user, ack_name, duty_source, ack_at, source, late, late_reason, ip) '
+        'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        (date, 'all', no, user, name, duty_source, _now_iso(), source,
+         1 if late else 0, str(reason or '')[:200], _audit_ip()))
+    return cur.rowcount
+
+
+def _ack_engineer_names(obj):
+    # 注意：模块后段已有同名无参 _engineer_names()，此处必须换名避免被覆盖
+    return [str(e.get('name')) for e in ((obj.get('settings') or {}).get('engineers') or [])
+            if isinstance(e, dict) and e.get('name') and e.get('active') is not False]
+
+
+@app.route('/api/users/<name>/engineer', methods=['PUT'])
+@require_auth
+def bind_engineer(user, name):
+    """管理员把登录账号绑定到「工程师名单」里的真实姓名。"""
+    if not is_admin_user(user):
+        return jsonify({'error': '仅管理员可绑定工程师姓名'}), 403
+    data = request.get_json(force=True, silent=True) or {}
+    engineer = str(data.get('engineerName') or '').strip()
+    conn = get_db()
+    try:
+        obj, _ = _state_obj(conn)
+        if engineer and engineer not in _ack_engineer_names(obj):
+            conn.close()
+            return jsonify({'error': '「%s」不在启用的工程师名单中' % engineer}), 400
+        cur = conn.execute('UPDATE users SET engineer_name=? WHERE name=?',
+                           (engineer or None, name))
+        if cur.rowcount != 1:
+            conn.close()
+            return jsonify({'error': '账号不存在：%s' % name}), 404
+        conn.commit()
+        audit_write(user, '用户', '绑定工程师', name, engineer or '解除绑定')
+        return jsonify({'ok': True, 'name': name, 'engineerName': engineer})
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+@app.route('/api/daily-acks/bindings', methods=['GET'])
+@require_auth
+def daily_acks_bindings(user):
+    if not is_admin_user(user):
+        return jsonify({'error': '仅管理员可查看绑定情况'}), 403
+    conn = get_db()
+    try:
+        obj, _ = _state_obj(conn)
+        rows = conn.execute('SELECT name, display_name, engineer_name, is_admin FROM users '
+                            'ORDER BY name').fetchall()
+        return jsonify({'engineers': _ack_engineer_names(obj),
+                        'users': [{'name': r['name'], 'displayName': r['display_name'] or '',
+                                   'engineerName': r['engineer_name'] or '',
+                                   'isAdmin': bool(r['is_admin'])} for r in rows]})
+    finally:
+        conn.close()
+
+
+@app.route('/api/daily-acks', methods=['GET'])
+@require_auth
+def daily_acks_list(user):
+    date = _ack_date(request.args.get('date'))
+    conn = get_db()
+    try:
+        obj, _ = _state_obj(conn)
+        items, duty, src = _carry_items(obj, date, conn)
+        pending = sum(1 for i in items if i['ackState'] == 'pending')
+        return jsonify({'date': date, 'duty': duty, 'dutySource': src,
+                        'scope': ACK_SCOPE, 'mode': ACK_MODE,
+                        'pending': pending, 'confirmed': len(items) - pending,
+                        'items': items})
+    finally:
+        conn.close()
+
+
+@app.route('/api/daily-acks/ack', methods=['POST'])
+@require_auth
+@require_perm('daily-log')
+def daily_acks_ack(user):
+    data = request.get_json(force=True, silent=True) or {}
+    date = _ack_date(data.get('date'))
+    if date != time.strftime('%Y-%m-%d'):
+        return jsonify({'error': '仅可确认当日记录；漏确认请联系管理员补录'}), 400
+    items = data.get('items')
+    if not isinstance(items, list) or not items:
+        return jsonify({'error': '请至少选择一条待确认记录'}), 400
+    items = [str(x).strip() for x in items if str(x).strip()][:200]
+    if not items:
+        return jsonify({'error': '请至少选择一条待确认记录'}), 400
+    source = 'batch' if len(items) > 1 else 'manual'
+    conn = get_db()
+    try:
+        obj, _ = _state_obj(conn)
+        carry, duty, src = _carry_items(obj, date, conn)
+        allowed = set(i['no'] for i in carry)
+        unknown = [n for n in items if n not in allowed]
+        if unknown:
+            return jsonify({'error': '以下记录不在当日待确认清单：%s' % '、'.join(unknown[:5])}), 400
+        name, err = _ack_identity(conn, user, duty, src)
+        if err:
+            return jsonify({'error': err}), 403
+        conn.execute('BEGIN IMMEDIATE')
+        inserted = sum(_ack_insert(conn, date, n, user, name, src, source) for n in items)
+        conn.commit()
+        audit_write(user, '日志', '批量已知悉' if len(items) > 1 else '已知悉',
+                    '、'.join(items[:10]),
+                    '日期 %s；共 %d 条（新增 %d，重复 %d）；当班来源 %s'
+                    % (date, len(items), inserted, len(items) - inserted, src))
+        return jsonify({'ok': True, 'inserted': inserted, 'skipped': len(items) - inserted})
+    except sqlite3.OperationalError as e:
+        conn.rollback()
+        return jsonify({'error': '确认失败，本次修改已回滚：%s' % e}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/daily-acks/late', methods=['POST'])
+@require_auth
+def daily_acks_late(user):
+    if not is_admin_user(user):
+        return jsonify({'error': '仅管理员可补录确认'}), 403
+    data = request.get_json(force=True, silent=True) or {}
+    date = _ack_date(data.get('date'))
+    no = str(data.get('no') or '').strip()
+    reason = str(data.get('reason') or '').strip()
+    if not no or not reason:
+        return jsonify({'error': '补录必须填写记录编号与原因'}), 400
+    conn = get_db()
+    try:
+        obj, _ = _state_obj(conn)
+        carry, duty, src = _carry_items(obj, date, conn)
+        if no not in set(i['no'] for i in carry):
+            return jsonify({'error': '该记录不在当日遗留清单中'}), 400
+        row = conn.execute('SELECT display_name, engineer_name FROM users WHERE name=?', (user,)).fetchone()
+        name = str((row['engineer_name'] if row and row['engineer_name'] else
+                    (row['display_name'] if row else '') or user))
+        conn.execute('BEGIN IMMEDIATE')
+        inserted = _ack_insert(conn, date, no, user, name, src, 'manual', 1, reason)
+        conn.commit()
+        audit_write(user, '日志', '补录确认', no, '日期 %s；原因：%s' % (date, reason[:200]))
+        return jsonify({'ok': True, 'inserted': inserted, 'late': True})
+    except sqlite3.OperationalError as e:
+        conn.rollback()
+        return jsonify({'error': '补录失败，已回滚：%s' % e}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/daily-acks/stats', methods=['GET'])
+@require_auth
+def daily_acks_stats(user):
+    if not is_admin_user(user):
+        return jsonify({'error': '仅管理员可查看值守统计'}), 403
+    date_from = _ack_date(request.args.get('from') or time.strftime('%Y-%m-01'))
+    date_to = _ack_date(request.args.get('to'))
+    if date_from > date_to:
+        date_from, date_to = date_to, date_from
+    conn = get_db()
+    try:
+        rows = conn.execute(
+            'SELECT date, COUNT(*) AS n, SUM(CASE WHEN late=1 THEN 1 ELSE 0 END) AS late '
+            'FROM daily_acks WHERE date BETWEEN ? AND ? GROUP BY date ORDER BY date',
+            (date_from, date_to)).fetchall()
+        by_date = dict((r['date'], {'confirmed': r['n'], 'late': r['late']}) for r in rows)
+        obj, _ = _state_obj(conn)
+        carry, duty, src = _carry_items(obj, date_to, conn)
+        days, d, end = [], datetime.date.fromisoformat(date_from), datetime.date.fromisoformat(date_to)
+        while d <= end and len(days) <= 62:
+            key = d.isoformat()
+            expected = sum(1 for i in carry if i['unfixedSince'] <= key)
+            got = by_date.get(key, {}).get('confirmed', 0)
+            days.append({'date': key, 'expected': expected, 'confirmed': got,
+                         'missed': max(0, expected - got)})
+            d += datetime.timedelta(days=1)
+        top = sorted(carry, key=lambda x: -x['days'])[:10]
+        return jsonify({'from': date_from, 'to': date_to, 'byDate': days,
+                        'top': [{'no': i['no'], 'room': i['room'], 'days': i['days']} for i in top],
+                        'duty': duty, 'dutySource': src,
+                        'note': 'expected 按当前遗留清单的挂账起始日回溯估算'})
+    finally:
+        conn.close()
+
+
+@app.route('/api/tickets/<no>/handling', methods=['POST'])
+@require_auth
+@require_perm('daily-log', 'log-entry', 'tickets')
+def ticket_handling(user, no):
+    """原子追加处置流水：状态变更、流水、rev、mart 同步在同一事务内完成。"""
+    data = request.get_json(force=True, silent=True) or {}
+    result = str(data.get('result') or '')
+    if result not in ('fixed', 'unfixed', 'follow'):
+        return jsonify({'error': '处理结果必须为 fixed / unfixed / follow'}), 400
+    if result == 'follow' and not str(data.get('followUpDate') or '').strip():
+        return jsonify({'error': '待跟进必须填写预计跟进日'}), 400
+    base_rev = data.get('baseRev')
+    today = time.strftime('%Y-%m-%d')
+    conn = get_db()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        obj, cur_rev = _state_obj(conn)
+        if base_rev is not None and base_rev != cur_rev:
+            conn.rollback()
+            return jsonify({'error': '数据已被其他客户端更新，请刷新后重试',
+                            'conflict': True, 'rev': cur_rev}), 409
+        t = next((x for x in (obj.get('tickets') or [])
+                  if isinstance(x, dict) and x.get('no') == no), None)
+        if not t:
+            conn.rollback()
+            return jsonify({'error': '记录不存在：%s' % no}), 404
+        if t.get('locked') or t.get('status') in ('closed', 'cancelled'):
+            conn.rollback()
+            return jsonify({'error': '该记录已结案并锁定，如需更改请联系管理员走「更正」'}), 403
+        row = conn.execute('SELECT display_name, engineer_name FROM users WHERE name=?', (user,)).fetchone()
+        by_name = str((row['engineer_name'] if row and row['engineer_name'] else
+                       (row['display_name'] if row else '') or user))
+        seq = int(t.get('handlingSeq') or 0) + 1
+        action = str(data.get('action') or '')[:500]
+        rec = {
+            'seq': seq, 'at': _now_iso(), 'date': today,
+            'byUser': user, 'byName': by_name,
+            'assignee': str(data.get('assignee') or by_name),
+            'helpers': str(data.get('helpers') or ''),
+            'result': result, 'action': action,
+            'detail': str(data.get('detail') or '')[:1000],
+            'parts': str(data.get('parts') or ''),
+            'followUpDate': str(data.get('followUpDate') or ''),
+            'followUpPlan': str(data.get('followUpPlan') or '')[:500],
+            'fromStatus': t.get('status') or '',
+            'toStatus': 'closed' if result == 'fixed' else result,
+            'type': 'handling', 'migrated': False,
+        }
+        t.setdefault('handlingRecords', []).append(rec)
+        t['handlingSeq'] = seq
+        t['currentResult'] = result
+        t['lastHandledAt'] = rec['at']
+        t['lastHandledBy'] = by_name
+        if result == 'fixed':
+            t['status'] = 'closed'
+            t['locked'] = True
+            t['closedAt'] = rec['at']
+            t['solved'] = True
+        elif result == 'unfixed':
+            t['status'] = 'unfixed'
+            t['locked'] = False
+            t['closedAt'] = ''
+            t['solved'] = False
+            if not t.get('unfixedSince'):
+                t['unfixedSince'] = today
+        else:
+            t['status'] = 'follow'
+            t['locked'] = False
+            t['closedAt'] = ''
+            t['solved'] = False
+            t['followUpDate'] = rec['followUpDate']
+            t['followUpPlan'] = rec['followUpPlan']
+        # 兼容旧字段：mart / 报表 / 导出仍读 action / assignee / result
+        t['result'] = result
+        t['action'] = action
+        t['assignee'] = rec['assignee']
+        t['helpers'] = rec['helpers']
+        t['detail'] = rec['detail']
+        t['parts'] = rec['parts']
+        if not isinstance(t.get('timeline'), list):
+            t['timeline'] = []
+        t['timeline'].append({'at': rec['at'],
+                              'text': '再次处置 · 第 %d 次：%s' % (seq, action or '现场处理'),
+                              'by': by_name, 'type': 'handling'})
+        new_rev = cur_rev + 1
+        cur = conn.execute('UPDATE state SET json=?, updated_at=?, rev=? WHERE id=1 AND rev=?',
+                           (json.dumps(obj, ensure_ascii=False), rec['at'], new_rev, cur_rev))
+        if cur.rowcount != 1:
+            conn.rollback()
+            return jsonify({'error': '数据已被其他客户端更新，请刷新后重试',
+                            'conflict': True, 'rev': cur_rev}), 409
+        mart_sync(conn, obj)
+        # D5：当日填了处置结果，自动带出一条确认，避免重复点两次
+        if result != 'fixed':
+            _ack_insert(conn, today, no, user, by_name,
+                        _duty_of(obj, today)[1], 'from_handling')
+        conn.commit()
+        label = {'fixed': '已修复', 'unfixed': '未解决', 'follow': '待跟进'}[result]
+        audit_write(user, '日志', '再次填报处理结果', no,
+                    '第 %d 次处置；结论：%s；%s' % (seq, label, action[:100]))
+        return jsonify({'ok': True, 'rev': new_rev, 'handlingSeq': seq,
+                        'status': t['status'], 'result': result, 'handling': rec})
+    except sqlite3.OperationalError as e:
+        conn.rollback()
+        return jsonify({'error': '保存失败，本次修改已回滚：%s' % e}), 500
+    finally:
+        conn.close()
 
 
 # ---------- CSV 导出（服务端按 GB18030 生成，Excel 双击打开不乱码） ----------

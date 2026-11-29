@@ -68,6 +68,8 @@
     assigned:   { label: '已指派', cls: 'st-assigned', color: '#fa8c16' },
     processing: { label: '处理中', cls: 'st-processing', color: '#1677ff' },
     waiting:    { label: '待跟进', cls: 'st-waiting', color: '#722ed1' },
+    unfixed:    { label: '未解决', cls: 'st-waiting', color: '#f5222d' },
+    follow:     { label: '待跟进', cls: 'st-waiting', color: '#722ed1' },
     resolved:   { label: '已处理', cls: 'st-resolved', color: '#13c2c2' },
     closed:     { label: '已记录', cls: 'st-closed', color: '#52c41a' },
     cancelled:  { label: '已取消', cls: 'st-cancelled', color: '#8f959e' }
@@ -307,6 +309,56 @@
     return { 'Authorization': 'Bearer ' + getToken(), 'Content-Type': 'application/json' };
   }
 
+  function apiJson(path, opts) {
+    return fetch(path, Object.assign({ headers: authHeaders() }, opts || {}))
+      .then(function (r) {
+        return r.json().then(function (d) {
+          if (!r.ok) {
+            var e = new Error((d && d.error) || ('HTTP ' + r.status));
+            e.status = r.status; e.data = d; throw e;
+          }
+          return d;
+        });
+      });
+  }
+  function apiSend(method, path, data) {
+    return apiJson(path, { method: method, body: JSON.stringify(data || {}) });
+  }
+
+  // ---------- 每日挂账确认 / 处置流水（服务端独立表 + 原子接口） ----------
+  function dailyAckList(date) {
+    return apiJson('/api/daily-acks?date=' + encodeURIComponent(date || fmtDate(nowLocal())));
+  }
+  function ackDaily(items, date) {
+    return apiSend('POST', '/api/daily-acks/ack', { items: items, date: date || fmtDate(nowLocal()) });
+  }
+  function ackLate(no, reason, date) {
+    return apiSend('POST', '/api/daily-acks/late', { no: no, reason: reason, date: date || fmtDate(nowLocal()) });
+  }
+  function dutyStats(from, to) {
+    return apiJson('/api/daily-acks/stats?from=' + encodeURIComponent(from || '') +
+                   '&to=' + encodeURIComponent(to || ''));
+  }
+  function engineerBindings() { return apiJson('/api/daily-acks/bindings'); }
+  function bindEngineer(name, engineerName) {
+    return apiSend('PUT', '/api/users/' + encodeURIComponent(name) + '/engineer',
+                   { engineerName: engineerName || '' });
+  }
+  function handlingSubmit(no, payload) {
+    // baseRev 必须用内部的 serverRev（postState 成功后同步），不能用 state.rev：
+    // 后者是页面首次拉取时的旧值，中间若有自动保存就会过期，导致处置接口返回 409。
+    var body = Object.assign({}, payload || {});
+    if (serverRev != null) body.baseRev = serverRev;
+    return apiSend('POST', '/api/tickets/' + encodeURIComponent(no) + '/handling', body)
+      .then(function (d) {
+        if (d && typeof d.rev === 'number') {
+          serverRev = d.rev;
+          if (state && typeof state === 'object') state.rev = d.rev;
+        }
+        return d;
+      });
+  }
+
   // ---------- 审计日志（前端埋点 → /api/audit） ----------
   var auditQueue = [], auditTimer = null;
   function audit(category, action, target, detail) {
@@ -338,7 +390,7 @@
     name: '名称', phone: '手机号', buildings: '负责楼宇'
   };
   var AUDIT_VALUES = {
-    status: { new: '待填报', assigned: '已指派', processing: '处理中', waiting: '待跟进', resolved: '已处理', closed: '已记录', cancelled: '已取消' },
+    status: { new: '待填报', assigned: '已指派', processing: '处理中', waiting: '待跟进', unfixed: '未解决', follow: '待跟进', resolved: '已处理', closed: '已记录', cancelled: '已取消' },
     result: { fixed: '已修复', follow: '待跟进', unfixed: '未解决' },
     solved: { true: '已解决', false: '未解决' }
   };
@@ -492,27 +544,11 @@
           return Promise.reject({ keep: false, retry: false });
         }
         if (res.status === 409) {
-          if (attempt >= 3) {
-            storageOK = false;
-            lastError = '数据已被其他客户端更新，请刷新页面后重试';
-            return Promise.reject({ keep: false, retry: false });
-          }
-          // 版本冲突：有其他客户端先保存了。取回最新数据自动合并后重试
-          return res.json().then(function (d) {
-            var remote = d && d.state;
-            var nextSnapshot = payload;
-            if (remote && Array.isArray(remote.tickets)) {
-              nextSnapshot = mergeConflict(payload, remote);
-              applyRemote(deepCopy(nextSnapshot));
-            } else if (d && typeof d.rev === 'number') {
-              serverRev = d.rev; // 拿不到完整数据时至少对齐版本号
-            }
-            return postState(attempt + 1, nextSnapshot);
-          }, function () {
-            storageOK = false;
-            lastError = '数据已被其他客户端更新，且无法读取最新数据，请刷新页面';
-            return Promise.reject({ keep: false, retry: false });
-          });
+          // 版本冲突：禁止静默合并。服务端已做事务化 + 条件更新，
+          // 自动合并会把别人的处置流水覆盖掉；保留本地快照，提示用户刷新。
+          storageOK = false;
+          lastError = '数据已被其他客户端更新，请刷新页面后重试（本次修改已保留，未覆盖他人数据）';
+          return Promise.reject({ keep: true, retry: false, conflict: true });
         }
         if (res.ok) {
           return res.json().then(function (d) {
@@ -1029,6 +1065,12 @@
       closedAt: input.status === 'waiting' ? '' : (input.closedAt || resolvedAt),
       remark: input.remark || '',
       kbRefs: (input.kbRefs || []).filter(Boolean),
+      handlingRecords: [], handlingSeq: 0,
+      currentResult: (input.result || (input.status === 'waiting' ? 'follow' : 'fixed')),
+      unfixedSince: (input.status === 'waiting' && input.result === 'unfixed') ? dateStr : '',
+      locked: (input.status !== 'waiting'),
+      lastHandledAt: resolvedAt, lastHandledBy: (input.assignee || input.operator || ''),
+      followUpDate: input.followUpDate || '', followUpPlan: input.followUpPlan || '',
       timeline: [{ at: created, text: '日志填报 · ' + LOG_TYPES[input.logType || 'repair'].label + ' ' + no, by: input.operator || '当班工程师', type: 'create' }]
     };
     if (input.action) t.timeline.push({ at: resolvedAt, text: '处理结果：' + input.action, by: t.assignee || input.operator || '当班工程师', type: 'resolve' });
@@ -1048,20 +1090,34 @@
       .sort(function (a, b) { return parseDT(b.createdAt) - parseDT(a.createdAt); });
   }
 
-  // 待跟进：已填报但处理状态为「未解决 / 待跟进」的报修单
+  // 状态拆分：未解决 / 待跟进不再共用 waiting，行为彻底分开
+  // 旧数据兼容：status='waiting' 时按 result 判断归属
+  function isUnfixed(t) {
+    return t.status === 'unfixed' || (t.status === 'waiting' && t.result === 'unfixed');
+  }
+  function isFollow(t) {
+    return t.status === 'follow' || (t.status === 'waiting' && t.result !== 'unfixed');
+  }
   function waitingRepairs() {
-    return getState().tickets.filter(function (t) { return t.status === 'waiting'; })
+    return getState().tickets.filter(isFollow)
       .sort(function (a, b) { return parseDT(b.createdAt) - parseDT(a.createdAt); });
+  }
+  function unfixedTickets() {
+    return getState().tickets.filter(isUnfixed)
+      .sort(function (a, b) { return parseDT(b.createdAt) - parseDT(a.createdAt); });
+  }
+  function followUpTickets() { return waitingRepairs(); }
+  // 遗留未结：历史未解决（当天新建的走当日区，不重复挂账）
+  function carryOverTickets(date) {
+    var d = date || fmtDate(nowLocal());
+    return unfixedTickets().filter(function (t) { return fmtDate(t.createdAt) < d; });
   }
 
   // 处理结果三态（日志详情展示用）：已修复 / 待跟进 / 未解决
   function resultInfo(t) {
-    if (t.status === 'closed') return { label: '已修复', color: '#52c41a' };
-    if (t.status === 'waiting') {
-      return t.result === 'unfixed'
-        ? { label: '未解决', color: '#f5222d' }
-        : { label: '待跟进', color: '#722ed1' };
-    }
+    if (t.status === 'closed' || t.currentResult === 'fixed') return { label: '已修复', color: '#52c41a' };
+    if (isUnfixed(t)) return { label: '未解决', color: '#f5222d' };
+    if (isFollow(t)) return { label: '待跟进', color: '#722ed1' };
     var s = STATUS[t.status] || STATUS.closed;
     return { label: s.label, color: s.color };
   }
@@ -1082,6 +1138,23 @@
     if (input.fault) t.fault = input.fault;
     if (input.symptom !== undefined) t.symptom = input.symptom;
     if (input.desc) { t.desc = input.desc; t.summary = input.desc; }
+    // 追加式留痕：覆盖前先把上一轮的责任人 / 结论 / 处理内容存成一条不可变流水，
+    // 保证「再次点开填写结果」不会抹掉前人的操作记录。
+    var prevAction = t.action || '', prevAssignee = t.assignee || '',
+        prevResult = t.result || '', prevDetail = t.detail || '',
+        prevParts = t.parts || '', prevHelpers = t.helpers || '',
+        prevAt = t.resolvedAt || t.createdAt;
+    if (!Array.isArray(t.handlingRecords)) t.handlingRecords = [];
+    if (prevAction) {
+      t.handlingSeq = (t.handlingSeq || 0) + 1;
+      t.handlingRecords.push({
+        seq: t.handlingSeq, at: prevAt, date: fmtDate(prevAt),
+        byUser: t.createdBy || '', byName: prevAssignee,
+        assignee: prevAssignee, helpers: prevHelpers, result: prevResult || 'follow',
+        action: prevAction, detail: prevDetail, parts: prevParts,
+        type: 'handling', migrated: false
+      });
+    }
     t.action = input.action || '';
     t.detail = input.detail || t.detail || '';
     t.parts = input.parts || '';
@@ -1094,9 +1167,16 @@
     // 按提交的处理结果流转：未解决 / 待跟进保留在待跟进列表，只有已修复才转为已记录
     var solved = input.solved !== false && input.status !== 'waiting';
     t.solved = solved;
-    t.status = solved ? 'closed' : 'waiting';
     t.result = input.result || (solved ? 'fixed' : 'follow');
+    t.status = solved ? 'closed' : (t.result === 'unfixed' ? 'unfixed' : 'follow');
     t.closedAt = solved ? resolvedAt : '';
+    t.currentResult = t.result;
+    t.locked = solved;
+    if (t.status === 'unfixed' && !t.unfixedSince) t.unfixedSince = dateStr;
+    if (t.status === 'follow') {
+      t.followUpDate = input.followUpDate || t.followUpDate || '';
+      t.followUpPlan = input.followUpPlan || t.followUpPlan || '';
+    }
     t.logType = input.logType || 'repair';
     t.source = t.source || '日志填报';
     t.remark = input.remark || t.remark || '';
@@ -1106,6 +1186,18 @@
       t.kbRefs = existing.concat(input.kbRefs.filter(function (id) { return existing.indexOf(id) < 0; }));
     }
     t.timeline.push({ at: resolvedAt, text: (solved ? '日志补录完成：' : '暂未解决，转待跟进：') + (t.action || '现场处理'), by: t.assignee || input.operator || '当班工程师', type: solved ? 'close' : 'waiting' });
+    // 本次处置也追加一条流水；历史永远不被覆盖或删除
+    t.handlingSeq = (t.handlingSeq || 0) + 1;
+    t.handlingRecords.push({
+      seq: t.handlingSeq, at: resolvedAt, date: dateStr,
+      byUser: currentUser() || '', byName: t.assignee || input.operator || '当班工程师',
+      assignee: t.assignee || '', helpers: t.helpers || '', result: t.result,
+      action: t.action || '', detail: t.detail || '', parts: t.parts || '',
+      followUpDate: t.followUpDate || '', followUpPlan: t.followUpPlan || '',
+      type: 'handling', migrated: false
+    });
+    t.lastHandledAt = resolvedAt;
+    t.lastHandledBy = t.assignee || currentUser() || '';
     save();
     audit('日志', '填报处理结果', no, auditLogRef(t) + '：处理结果「' + (t.action || '未填写') + '」；状态：' + (solved ? '已修复' : '待跟进'));
     return t;
@@ -3653,7 +3745,12 @@
     parseDT: parseDT, fmtDT: fmtDT, fmtFull: fmtFull, fmtDate: fmtDate, addMin: addMin, minutesBetween: minutesBetween,
     createTicket: createTicket, findTicket: findTicket, dispatch: dispatch, accept: accept, arrive: arrive,
     resolve: resolve, close: close, cancel: cancel, updateTicket: updateTicket, removeTicket: removeTicket,
-    addLog: addLog, fillLog: fillLog, pendingRepairs: pendingRepairs, waitingRepairs: waitingRepairs, resultInfo: resultInfo, isPatrolLog: isPatrolRow, logsByDate: logsByDate, logsBetween: logsBetween,
+    addLog: addLog, fillLog: fillLog, pendingRepairs: pendingRepairs, waitingRepairs: waitingRepairs,
+    unfixedTickets: unfixedTickets, followUpTickets: followUpTickets, carryOverTickets: carryOverTickets,
+    isUnfixed: isUnfixed, isFollow: isFollow, resultInfo: resultInfo,
+    isPatrolLog: isPatrolRow, logsByDate: logsByDate, logsBetween: logsBetween,
+    dailyAckList: dailyAckList, ackDaily: ackDaily, ackLate: ackLate, dutyStats: dutyStats,
+    engineerBindings: engineerBindings, bindEngineer: bindEngineer, handlingSubmit: handlingSubmit,
     patrolsOf: patrolsOf, ensurePatrols: ensurePatrols, checkinPatrol: checkinPatrol, patrolSummary: patrolSummary,
     recommendEngineer: recommendEngineer, nextNo: nextNo,
     stats: stats, dailySeries: dailySeries,
