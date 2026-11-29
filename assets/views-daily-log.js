@@ -290,10 +290,15 @@
   }
 
   // ---------- 弹窗：新增 / 编辑 ----------
-  function stages() { return S.getState().settings.lessonStages || []; }
+  function stages() {
+    return (S.getState().settings.categories || []).filter(function (c) { return c.enabled; })
+      .map(function (c) { return c.name; });
+  }
   function stageOptions(sel, keepEmpty) {
+    var st = S.getState();
     var list = stages();
-    var def = keepEmpty ? (sel || '') : (sel || S.getState().settings.defaultStage || list[0] || '');
+    var defCat = (st.settings.categories || []).filter(function (c) { return c.id === st.settings.defaultCategory; })[0];
+    var def = keepEmpty ? (sel || '') : (sel || (defCat ? defCat.name : '') || list[0] || '');
     var html = keepEmpty ? '<option value=""' + (def ? '' : ' selected') + '>未标注</option>' : '';
     if (sel && list.indexOf(sel) < 0) html += '<option value="' + S.esc(sel) + '" selected>' + S.esc(sel) + '（已停用）</option>';
     return html + list.map(function (s) {
@@ -793,9 +798,10 @@
         '<span class="tm">' + S.esc(i.unfixedSince) + (i.lastBy ? ' · ' + S.esc(i.lastBy) : '') + '</span>' +
         (conf ? '<span class="tag">' + ackLabel(i) + '</span>'
               : (isToday ? '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.ackOne(\'' + S.esc(i.no) + '\')">已知悉</button>' : '')) +
-        '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.detail(\'' + S.esc(i.no) + '\')">查看</button>' +
-        (isToday ? '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.rehandle(\'' + S.esc(i.no) + '\')">再次填写结果</button>' : '') +
-        '</div>';
+        '<span class="pd-actions">' +
+          '<button class="pd-link" onclick="Views.dailyLog.detail(\'' + S.esc(i.no) + '\')">查看</button>' +
+          (isToday ? '<button class="btn btn-primary btn-sm" onclick="Views.dailyLog.rehandle(\'' + S.esc(i.no) + '\')">' + U.icon('edit', 13) + '再次填写结果</button>' : '') +
+        '</span></div>';
     });
     h += '</div><div style="padding:6px 12px;font-size:11px;color:var(--faint)">' +
       '确认只表示当日值班人员已知悉，不改变记录状态、不重置挂账天数、不计入当日工作量；仅「已修复」才退出本清单。</div></div>';

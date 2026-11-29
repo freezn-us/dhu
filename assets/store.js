@@ -75,28 +75,51 @@
     cancelled:  { label: '已取消', cls: 'st-cancelled', color: '#8f959e' }
   };
 
-  // 日志类型字典：key 绑定业务行为（报修/巡检/维护/其他），不可增删；
-  // 名称、颜色、顺序、启停可在「基础配置 → 日志类型」中维护。
+  // 内置业务类型：key 绑定业务行为（报修单关联、巡检打卡自动生成等）。
+  // 仅作为历史兜底映射使用；界面上的分类以 settings.categories 为唯一主数据源。
   var LOG_TYPE_DEFAULTS = [
-    { key: 'repair',  label: '报修处理', color: '#1677ff', desc: '关联报修单，记录现场处理过程', enabled: true },
-    { key: 'patrol',  label: '日常巡检', color: '#52c41a', desc: '三时段巡视打卡自动生成', enabled: true },
-    { key: 'routine', label: '主动维护', color: '#fa8c16', desc: '课前课后主动检查、耗材更换', enabled: true },
-    { key: 'other',   label: '其他事项', color: '#722ed1', desc: '培训、咨询、临时借用等', enabled: true }
+    { key: 'repair',  label: '报修处理', color: '#1677ff', desc: '关联报修单，记录现场处理过程' },
+    { key: 'patrol',  label: '日常巡检', color: '#52c41a', desc: '三时段巡视打卡自动生成' },
+    { key: 'routine', label: '主动维护', color: '#fa8c16', desc: '课前课后主动检查、耗材更换' },
+    { key: 'other',   label: '其他事项', color: '#722ed1', desc: '培训、咨询、临时借用等' }
   ];
   var LOG_TYPE_KEYS = LOG_TYPE_DEFAULTS.map(function (x) { return x.key; });
-  // 动态映射：所有读取 S.LOG_TYPES 的地方自动跟随配置；停用项仍保留映射，保证历史日志可正常显示。
+  // 统一分类默认项：内置 4 类 + 一条自定义示例，可在基础配置中自由增删改排序。
+  // builtinKey 非空表示该项绑定内置业务类型；为空表示纯自定义分类（只写 stage）。
+  var CATEGORY_DEFAULTS = LOG_TYPE_DEFAULTS.map(function (d) {
+    return { id: d.key, name: d.label, color: d.color, desc: d.desc, builtinKey: d.key, enabled: true };
+  });
+  // 动态映射：LOG_TYPES 从 categories 派生，供日志填报卡片、类型标签、CSV 导出等复用。
+  // 即使内置项被删除，映射仍保留兜底，保证历史日志按 key 仍能显示。
   var LOG_TYPES = {};
   function syncLogTypes() {
-    var list = (state && state.settings && state.settings.logTypes) || LOG_TYPE_DEFAULTS;
+    var list = (state && state.settings && state.settings.categories) || CATEGORY_DEFAULTS;
     Object.keys(LOG_TYPES).forEach(function (k) { delete LOG_TYPES[k]; });
     list.forEach(function (x) {
-      if (x && x.key) LOG_TYPES[x.key] = { label: x.label, color: x.color, desc: x.desc, enabled: x.enabled !== false };
+      if (x && x.builtinKey) LOG_TYPES[x.builtinKey] = { label: x.name, color: x.color, desc: x.desc, enabled: x.enabled !== false, id: x.id };
     });
     LOG_TYPE_DEFAULTS.forEach(function (d) {
-      if (!LOG_TYPES[d.key]) LOG_TYPES[d.key] = { label: d.label, color: d.color, desc: d.desc, enabled: true };
+      if (!LOG_TYPES[d.key]) LOG_TYPES[d.key] = { label: d.label, color: d.color, desc: d.desc, enabled: true, id: d.key };
     });
   }
   syncLogTypes();
+
+  // 把统一分类同步回兼容字段，保证报表、导出与旧客户端逻辑不因字段升级而失效。
+  function syncLegacyCategoryFields(s) {
+    var cats = (s && s.categories) || [];
+    var enabled = cats.filter(function (x) { return x.enabled; });
+    s.lessonStages = enabled.map(function (x) { return x.name; });
+    if (!s.lessonStages.length) s.lessonStages = cats.length ? [cats[0].name] : ['未分类'];
+    var def = cats.filter(function (x) { return x.id === s.defaultCategory; })[0] || enabled[0] || cats[0];
+    s.defaultStage = def ? def.name : s.lessonStages[0];
+    var builtins = cats.filter(function (x) { return x.builtinKey; });
+    s.logTypes = builtins.map(function (x) {
+      return { key: x.builtinKey, label: x.name, color: x.color, desc: x.desc, enabled: x.enabled };
+    });
+    if (!s.logTypes.length) s.logTypes = JSON.parse(JSON.stringify(LOG_TYPE_DEFAULTS));
+    var defBuiltin = builtins.filter(function (x) { return x.id === s.defaultCategory; })[0] || builtins[0];
+    s.defaultLogType = defBuiltin ? defBuiltin.builtinKey : 'repair';
+  }
 
   var URGENCY = {
     '紧急': { slaMin: 120, desc: '课中故障，需优先到场' },
@@ -224,6 +247,8 @@
         defaultStage: DEFAULT_STAGE,
         logTypes: JSON.parse(JSON.stringify(LOG_TYPE_DEFAULTS)),
         defaultLogType: 'repair',
+        categories: JSON.parse(JSON.stringify(CATEGORY_DEFAULTS)),
+        defaultCategory: 'repair',
         faultTypes: deepCopy(FAULT_TYPES),
         engineers: deepCopy(ENGINEERS),
         patrolPeriods: JSON.parse(JSON.stringify(PERIOD_DEFAULTS)),
@@ -678,29 +703,47 @@
     if (!Array.isArray(state.settings.roles) || !state.settings.roles.length) state.settings.roles = ROLE_DEFAULTS.slice();
     if (!Array.isArray(state.settings.lessonStages) || !state.settings.lessonStages.length) state.settings.lessonStages = STAGE_DEFAULTS.slice();
     if (!state.settings.defaultStage || state.settings.lessonStages.indexOf(state.settings.defaultStage) < 0) state.settings.defaultStage = state.settings.lessonStages[0];
-    // 日志类型字典兜底：内置 4 个 key 恒定存在，仅名称/颜色/顺序/启停可配。
-    var ltRaw = state.settings.logTypes;
-    var ltSeen = {}, ltNorm = [];
-    (Array.isArray(ltRaw) ? ltRaw : []).forEach(function (x) {
-      if (!x || !x.key || LOG_TYPE_KEYS.indexOf(x.key) < 0 || ltSeen[x.key]) return;
-      ltSeen[x.key] = 1;
-      var d = LOG_TYPE_DEFAULTS.filter(function (y) { return y.key === x.key; })[0];
-      ltNorm.push({
-        key: x.key,
-        label: String(x.label || d.label).trim() || d.label,
-        color: /^#[0-9a-fA-F]{6}$/.test(x.color || '') ? x.color : d.color,
-        desc: String(x.desc == null ? d.desc : x.desc),
+    // 统一分类字典：categories 为唯一主数据源；旧版 logTypes / lessonStages 自动迁移合并。
+    var catsRaw = state.settings.categories;
+    if (!Array.isArray(catsRaw) || !catsRaw.length) {
+      catsRaw = [];
+      (Array.isArray(state.settings.logTypes) ? state.settings.logTypes : []).forEach(function (x) {
+        if (!x || !x.key) return;
+        var d = LOG_TYPE_DEFAULTS.filter(function (y) { return y.key === x.key; })[0] || {};
+        catsRaw.push({ id: x.key, name: x.label || d.label, color: x.color || d.color,
+          desc: x.desc == null ? d.desc : x.desc, builtinKey: x.key, enabled: x.enabled !== false });
+      });
+      var catNames = {};
+      catsRaw.forEach(function (c) { if (c.name) catNames[c.name] = 1; });
+      (state.settings.lessonStages || []).forEach(function (n, i) {
+        if (n && !catNames[n]) catsRaw.push({ id: 'cat_' + i, name: n, color: '#8f959e', desc: '', builtinKey: null, enabled: true });
+      });
+    }
+    var catIds = {}, catNorm = [];
+    catsRaw.forEach(function (x, i) {
+      if (!x) return;
+      var name = String(x.name || x.label || '').trim();
+      if (!name) return;
+      var id = String(x.id || '').trim() || ('cat_' + i);
+      if (catIds[id]) id = id + '_' + i;
+      catIds[id] = 1;
+      catNorm.push({
+        id: id, name: name,
+        color: /^#[0-9a-fA-F]{6}$/.test(x.color || '') ? x.color : '#8f959e',
+        desc: String(x.desc == null ? '' : x.desc),
+        builtinKey: LOG_TYPE_KEYS.indexOf(x.builtinKey) >= 0 ? x.builtinKey : null,
         enabled: x.enabled !== false
       });
     });
-    LOG_TYPE_DEFAULTS.forEach(function (d) {
-      if (!ltSeen[d.key]) ltNorm.push(JSON.parse(JSON.stringify(d)));
-    });
-    if (!ltNorm.some(function (x) { return x.enabled; })) ltNorm[0].enabled = true;
-    state.settings.logTypes = ltNorm;
-    if (!ltNorm.some(function (x) { return x.key === state.settings.defaultLogType && x.enabled; })) {
-      state.settings.defaultLogType = (ltNorm.filter(function (x) { return x.enabled; })[0] || ltNorm[0]).key;
+    if (!catNorm.length) catNorm = JSON.parse(JSON.stringify(CATEGORY_DEFAULTS));
+    if (!catNorm.some(function (x) { return x.enabled; })) catNorm[0].enabled = true;
+    state.settings.categories = catNorm;
+    var defCat = state.settings.defaultCategory || state.settings.defaultLogType || state.settings.defaultStage;
+    if (!catNorm.some(function (x) { return x.id === defCat && x.enabled; })) {
+      defCat = (catNorm.filter(function (x) { return x.enabled; })[0] || catNorm[0]).id;
     }
+    state.settings.defaultCategory = defCat;
+    syncLegacyCategoryFields(state.settings);
     if (!Array.isArray(state.settings.faultTypes) || !state.settings.faultTypes.length) state.settings.faultTypes = deepCopy(FAULT_TYPES);
     state.settings.faultTypes.forEach(function (f) { if (!Array.isArray(f.symptoms)) f.symptoms = []; });
     if (!Array.isArray(state.settings.engineers) || !state.settings.engineers.length) state.settings.engineers = deepCopy(ENGINEERS);
@@ -1512,7 +1555,7 @@
     var st = getState();
     var list = st.tickets.filter(function (t) { return inRange(t.createdAt, from, to); });
     if (stage === '__none__') list = list.filter(function (t) { return !t.stage; });
-    else if (stage) list = list.filter(function (t) { return (t.stage || '') === stage; });
+    else if (stage) list = list.filter(function (t) { return matchCategory(t, stage); });
     var total = list.length;
     var byStatus = {}, byType = {}, byBuilding = {}, byRoom = {}, byUrg = {}, byEng = {}, daily = {};
     Object.keys(STATUS).forEach(function (k) { byStatus[k] = 0; });
@@ -2994,48 +3037,77 @@
     audit('配置', '修改日志阶段', st.settings.defaultStage,
       '阶段共 ' + arr.length + ' 个：' + arr.join('、') + '；默认阶段：' + st.settings.defaultStage);
   }
-  // ---------- 日志类型配置（key 锁定，仅改名/改色/排序/启停） ----------
-  function updateLogTypes(list, defaultKey) {
+  // ---------- 统一分类配置（增删 / 改名 / 改色 / 排序 / 启停 / 指定默认） ----------
+  function updateCategories(list, defaultId) {
     var st = getState();
-    var old = st.settings.logTypes || LOG_TYPE_DEFAULTS;
-    var byKey = {};
-    old.forEach(function (x) { if (x && x.key) byKey[x.key] = x; });
-    var seen = {}, arr = [];
-    (list || []).forEach(function (x) {
-      if (!x || LOG_TYPE_KEYS.indexOf(x.key) < 0 || seen[x.key]) return;
-      seen[x.key] = 1;
-      var d = LOG_TYPE_DEFAULTS.filter(function (y) { return y.key === x.key; })[0];
+    var old = st.settings.categories || [];
+    var byId = {};
+    old.forEach(function (x) { if (x && x.id) byId[x.id] = x; });
+    var ids = {}, arr = [];
+    (list || []).forEach(function (x, i) {
+      if (!x) return;
+      var name = String(x.name || '').trim();
+      if (!name) return;
+      var id = String(x.id || '').trim() || ('cat_' + Date.now().toString(36) + '_' + i);
+      if (ids[id]) id = id + '_' + i;
+      ids[id] = 1;
       arr.push({
-        key: x.key,
-        label: String(x.label || '').trim() || d.label,
-        color: /^#[0-9a-fA-F]{6}$/.test(x.color || '') ? x.color : d.color,
-        desc: String(x.desc == null ? d.desc : x.desc),
+        id: id, name: name,
+        color: /^#[0-9a-fA-F]{6}$/.test(x.color || '') ? x.color : '#8f959e',
+        desc: String(x.desc == null ? '' : x.desc),
+        builtinKey: LOG_TYPE_KEYS.indexOf(x.builtinKey) >= 0 ? x.builtinKey : null,
         enabled: x.enabled !== false
       });
     });
-    // 内置 key 不允许被移除：缺失的自动补回并置于末尾
-    LOG_TYPE_DEFAULTS.forEach(function (d) {
-      if (!seen[d.key]) arr.push(JSON.parse(JSON.stringify(d)));
-    });
-    if (!arr.length) throw new Error('至少保留一个日志类型');
+    if (!arr.length) throw new Error('至少保留一个分类');
     if (!arr.some(function (x) { return x.enabled; })) arr[0].enabled = true;
-    var def = String(defaultKey || '').trim();
-    if (!arr.some(function (x) { return x.key === def && x.enabled; })) {
-      def = (arr.filter(function (x) { return x.enabled; })[0] || arr[0]).key;
+    var def = String(defaultId || '').trim();
+    if (!arr.some(function (x) { return x.id === def && x.enabled; })) {
+      def = (arr.filter(function (x) { return x.enabled; })[0] || arr[0]).id;
     }
     var changes = [];
     arr.forEach(function (x) {
-      var o = byKey[x.key] || {};
-      if (o.label !== x.label) changes.push(x.key + ' 名称：' + (o.label || '—') + ' → ' + x.label);
-      if (o.enabled !== x.enabled) changes.push(x.key + ' ' + (x.enabled ? '启用' : '停用'));
+      var o = byId[x.id] || {};
+      if (o.name && o.name !== x.name) changes.push(x.id + '：' + o.name + ' → ' + x.name);
+      if (o.enabled !== undefined && o.enabled !== x.enabled) changes.push(x.name + (x.enabled ? '启用' : '停用'));
     });
-    st.settings.logTypes = arr;
-    st.settings.defaultLogType = def;
+    var removed = old.filter(function (x) { return !ids[x.id]; }).map(function (x) { return x.name; });
+    st.settings.categories = arr;
+    st.settings.defaultCategory = def;
+    syncLegacyCategoryFields(st.settings);
     syncLogTypes();
     save();
-    audit('配置', '修改日志类型', (arr.filter(function (x) { return x.key === def; })[0] || {}).label || def,
-      '类型共 ' + arr.length + ' 个：' + arr.map(function (x) { return x.label + (x.enabled ? '' : '(停用)'); }).join('、') +
-      '；默认类型：' + def + (changes.length ? '；变更：' + changes.join('，') : ''));
+    audit('配置', '修改分类字典', (arr.filter(function (x) { return x.id === def; })[0] || {}).name || def,
+      '分类共 ' + arr.length + ' 项：' + arr.map(function (x) { return x.name + (x.enabled ? '' : '(停用)'); }).join('、') +
+      '；默认：' + def + (removed.length ? '；删除：' + removed.join('、') : '') +
+      (changes.length ? '；变更：' + changes.join('，') : ''));
+  }
+  // beta.4 兼容入口：旧调用方仍可通过 logTypes 结构更新，内部转为统一分类。
+  function updateLogTypes(list, defaultKey) {
+    var cats = (getState().settings.categories || []).slice();
+    var byKey = {};
+    cats.forEach(function (c) { if (c.builtinKey) byKey[c.builtinKey] = c; });
+    (list || []).forEach(function (x) {
+      if (!x || !x.key || !byKey[x.key]) return;
+      byKey[x.key].name = x.label || byKey[x.key].name;
+      byKey[x.key].color = x.color || byKey[x.key].color;
+      byKey[x.key].enabled = x.enabled !== false;
+    });
+    var def = byKey[defaultKey] ? byKey[defaultKey].id : (getState().settings.defaultCategory);
+    updateCategories(cats, def);
+  }
+  function categoryById(id) {
+    var cats = (getState().settings.categories || []);
+    return cats.filter(function (x) { return x.id === id; })[0] || null;
+  }
+  // 双字段匹配：分类命中 = stage 名称相同，或该分类绑定的内置 logType key 相同。
+  function matchCategory(t, id) {
+    if (!id) return true;
+    if (id === '__none__') return !(t && t.stage);
+    var c = categoryById(id);
+    if (!c) return false;
+    if ((t.stage || '') === c.name) return true;
+    return !!(c.builtinKey && (t.logType || 'repair') === c.builtinKey);
   }
   function timeToHour(str, fallback) {
     var m = String(str || '').match(/(\d{1,2})[:：](\d{1,2})/);
@@ -3855,7 +3927,9 @@
   global.Store = {
     KEY: KEY, VERSION: VERSION, STATUS: STATUS, URGENCY: URGENCY, CALLBACK: CALLBACK,
     PERIODS: PERIODS, PATROL_ITEMS: PATROL_ITEMS, LOG_TYPES: LOG_TYPES,
-    updateLogTypes: updateLogTypes,
+    updateLogTypes: updateLogTypes, updateCategories: updateCategories,
+    categories: function () { return JSON.parse(JSON.stringify((state && state.settings && state.settings.categories) || CATEGORY_DEFAULTS)); },
+    categoryById: categoryById, matchCategory: matchCategory,
     logTypes: function () { return JSON.parse(JSON.stringify((state && state.settings && state.settings.logTypes) || LOG_TYPE_DEFAULTS)); },
     load: load, getState: getState, save: save,
     flushSave: function () {

@@ -3,7 +3,7 @@
   'use strict';
   var S = window.Store, U = window.UI;
   var f = {
-    q: '', from: '', to: '', building: '', engineer: '', fault: '', status: '', logType: '', room: '',
+    q: '', from: '', to: '', building: '', engineer: '', fault: '', status: '', category: '', room: '',
     page: 1, size: 30
   };
   var lastResult = [];
@@ -49,10 +49,10 @@
         '<select class="inp sm" id="q-status"><option value="">全部状态</option>' + Object.keys(S.STATUS).map(function (k) {
           return '<option value="' + k + '"' + (f.status === k ? ' selected' : '') + '>' + S.STATUS[k].label + '</option>';
         }).join('') + '</select>' +
-        '<select class="inp sm" id="q-type"><option value="">全部类型</option>' + Object.keys(S.LOG_TYPES).filter(function (k) {
-          return S.LOG_TYPES[k].enabled !== false || f.logType === k;
-        }).map(function (k) {
-          return '<option value="' + k + '"' + (f.logType === k ? ' selected' : '') + '>' + S.esc(S.LOG_TYPES[k].label) + (S.LOG_TYPES[k].enabled === false ? '（停用）' : '') + '</option>';
+        '<select class="inp sm" id="q-type"><option value="">全部类型</option>' + S.categories().filter(function (c) {
+          return c.enabled || f.category === c.id;
+        }).map(function (c) {
+          return '<option value="' + S.esc(c.id) + '"' + (f.category === c.id ? ' selected' : '') + '>' + S.esc(c.name) + (c.enabled ? '' : '（停用）') + '</option>';
         }).join('') + '</select>' +
         '<button class="btn btn-primary btn-sm" onclick="Views.tickets.search()">' + U.icon('search') + '查询</button>' +
         '<button class="btn btn-ghost btn-sm" onclick="Views.tickets.reset()">重置</button>' +
@@ -79,7 +79,8 @@
   function row(t) {
     var pi = S.periodInfo(t.period || S.periodOf(t.createdAt));
     var status = S.resultInfo(t);
-    var type = S.LOG_TYPES[t.logType || 'repair'] || S.LOG_TYPES.repair;
+    var typeCat = S.categories().filter(function (c) { return c.name === t.stage; })[0];
+    var type = typeCat ? { color: typeCat.color, label: typeCat.name } : (S.LOG_TYPES[t.logType || 'repair'] || S.LOG_TYPES.repair);
     var ft = S.getState().settings.faultTypes.filter(function (x) { return x.name === t.fault; })[0] || { color: '#8f959e' };
     return '<tr onclick="Views.tickets.openDetail(\'' + S.esc(t.no) + '\')" style="cursor:pointer">' +
       '<td class="mono">' + S.fmtDate(t.createdAt).slice(5) + '</td><td>' + pi.name + '</td>' +
@@ -114,7 +115,7 @@
       if (f.engineer && t.assignee !== f.engineer && t.helpers !== f.engineer) return false;
       if (f.fault && t.fault !== f.fault) return false;
       if (f.status && t.status !== f.status) return false;
-      if (f.logType && (t.logType || 'repair') !== f.logType) return false;
+      if (f.category && !S.matchCategory(t, f.category)) return false;
       if (q) {
         var hay = [t.no, t.room, t.summary, t.desc, t.action, t.assignee, t.remark].join(' ').toLowerCase();
         if (hay.indexOf(q) < 0) return false;
@@ -126,18 +127,18 @@
   function search() {
     f.q = val('q-kw'); f.from = val('q-from'); f.to = val('q-to'); f.room = val('q-room').trim();
     f.building = val('q-building'); f.engineer = val('q-engineer'); f.fault = val('q-fault');
-    f.status = val('q-status'); f.logType = val('q-type'); f.page = 1;
+    f.status = val('q-status'); f.category = val('q-type'); f.page = 1;
     allTime = false;
     App.render();
   }
   function reset() {
-    f = { q: '', from: '', to: '', building: '', engineer: '', fault: '', status: '', logType: '', room: '', page: 1, size: 30 };
+    f = { q: '', from: '', to: '', building: '', engineer: '', fault: '', status: '', category: '', room: '', page: 1, size: 30 };
     allTime = false;
     initDates(); App.render();
   }
   // 教室档案 → 查看该教室全部日志
   function filterRoom(room) {
-    f = { q: '', from: '', to: '', building: '', engineer: '', fault: '', status: '', logType: '', room: String(room || ''), page: 1, size: 30 };
+    f = { q: '', from: '', to: '', building: '', engineer: '', fault: '', status: '', category: '', room: String(room || ''), page: 1, size: 30 };
     allTime = true;
     App.go('tickets');
   }
@@ -150,7 +151,7 @@
     lastResult.forEach(function (t) {
       rows.push([S.fmtDate(t.createdAt), S.periodInfo(t.period || S.periodOf(t.createdAt)).name, t.no, t.room,
         t.summary || t.desc, t.fault, t.action || '', t.assignee || '', (S.STATUS[t.status] || {}).label || '',
-        (S.LOG_TYPES[t.logType || 'repair'] || {}).label || '', t.remark || '']);
+        (t.stage || (S.LOG_TYPES[t.logType || 'repair'] || {}).label || ''), t.remark || '']);
     });
     U.downloadCSV('日志查询_' + f.from + '_' + f.to + '.csv', rows);
     U.toast('已导出 ' + lastResult.length + ' 条日志', 'ok');

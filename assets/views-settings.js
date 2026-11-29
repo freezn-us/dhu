@@ -46,7 +46,7 @@
       { k: 'engineers', n: '工程师名单', c: st.settings.engineers.filter(function (e) { return e.active !== false; }).length },
       { k: 'parts', n: '配件字典', c: (st.settings.partCatalog || []).filter(function (p) { return p.active !== false; }).length },
       { k: 'roles', n: '角色配置', c: (st.settings.roles || []).length },
-      { k: 'logtypes', n: '日志类型', c: S.logTypes().filter(function (x) { return x.enabled; }).length },
+      { k: 'logtypes', n: '日志类型', c: S.categories().filter(function (x) { return x.enabled; }).length },
       { k: 'patrol', n: '巡视配置', c: st.settings.patrolItems.length },
       { k: 'schedule', n: '排班日历', c: Object.keys(st.settings.schedule || {}).length }
     ];
@@ -146,7 +146,7 @@
 
       // Tab 4: 日志阶段
       '<div class="tab-pane" id="tab-logtypes" style="display:' + (activeTab === 'logtypes' ? 'block' : 'none') + '">' +
-      logTypePaneHtml() + '</div>' +
+      categoryPaneHtml() + '</div>' +
 
       // Tab 5: 巡视配置
       '<div class="tab-pane" id="tab-patrol" style="display:' + (activeTab === 'patrol' ? 'block' : 'none') + '">' +
@@ -257,89 +257,101 @@
   }
 
 
-  // ---------- 日志类型配置（决定「日志查询」类型筛选、填报页类型卡片） ----------
-  function logTypeList() { return S.logTypes(); }
-  function logTypePaneHtml() {
+  // ---------- 统一分类字典（新增 / 删除 / 改名 / 改色 / 排序 / 启停 / 指定默认） ----------
+  function categoryList() { return S.categories(); }
+  function categoryPaneHtml() {
     var st = S.getState();
-    var list = logTypeList();
-    var def = st.settings.defaultLogType || 'repair';
-    var rows = list.map(function (x, i) {
-      return '<div class="cfg-row lt-row" data-lt="' + S.esc(x.key) + '">' +
-        '<span class="lt-key" title="业务标识，固定不可修改">' + S.esc(x.key) + '</span>' +
-        '<input class="inp sm" style="width:150px" value="' + S.esc(x.label) + '" onchange="Views.settings.renameLogType(' + i + ', this.value)" placeholder="类型名称">' +
-        '<input type="color" class="lt-color" value="' + S.esc(x.color) + '" onchange="Views.settings.colorLogType(' + i + ', this.value)" title="显示颜色">' +
-        '<button class="btn ' + (x.enabled ? 'btn-primary' : 'btn-ghost') + ' btn-sm" style="min-width:56px" onclick="Views.settings.toggleLogType(\'' + x.key + '\')">' + (x.enabled ? '启用' : '停用') + '</button>' +
-        '<button class="btn ' + (x.key === def ? 'btn-primary' : 'btn-ghost') + ' btn-sm" style="min-width:56px" onclick="Views.settings.setDefaultLogType(\'' + x.key + '\')">' + (x.key === def ? '默认' : '设为默认') + '</button>' +
+    var list = categoryList();
+    var def = st.settings.defaultCategory || '';
+    var rows = list.map(function (x) {
+      var builtin = !!x.builtinKey;
+      return '<div class="cfg-row lt-row" data-cat="' + S.esc(x.id) + '">' +
+        '<span class="lt-kind' + (builtin ? ' builtin' : '') + '" title="' + (builtin ? '绑定内置业务类型：' + S.esc(x.builtinKey) : '自定义分类，仅写入阶段字段') + '">' + (builtin ? '业务' : '自定义') + '</span>' +
+        '<input class="inp sm" style="width:150px" value="' + S.esc(x.name) + '" onchange="Views.settings.renameCategory(\'' + S.esc(x.id) + '\', this.value)" placeholder="分类名称">' +
+        '<input type="color" class="lt-color" value="' + S.esc(x.color) + '" onchange="Views.settings.colorCategory(\'' + S.esc(x.id) + '\', this.value)" title="显示颜色">' +
+        '<button class="btn ' + (x.enabled ? 'btn-primary' : 'btn-ghost') + ' btn-sm" style="min-width:56px" onclick="Views.settings.toggleCategory(\'' + S.esc(x.id) + '\')">' + (x.enabled ? '启用' : '停用') + '</button>' +
+        '<button class="btn ' + (x.id === def ? 'btn-primary' : 'btn-ghost') + ' btn-sm" style="min-width:56px" onclick="Views.settings.setDefaultCategory(\'' + S.esc(x.id) + '\')">' + (x.id === def ? '默认' : '设为默认') + '</button>' +
         '<div class="acts">' +
-          '<button title="上移" onclick="Views.settings.moveLogType(' + i + ',-1)">↑</button>' +
-          '<button title="下移" onclick="Views.settings.moveLogType(' + i + ',1)">↓</button>' +
+          '<button title="上移" onclick="Views.settings.moveCategory(\'' + S.esc(x.id) + '\',-1)">↑</button>' +
+          '<button title="下移" onclick="Views.settings.moveCategory(\'' + S.esc(x.id) + '\',1)">↓</button>' +
+          '<button title="删除" onclick="Views.settings.removeCategory(\'' + S.esc(x.id) + '\')">' + U.icon('trash', 14) + '</button>' +
         '</div></div>';
     }).join('');
-    var typeCard = '<div class="card"><div class="card-head"><h3>' + U.icon('file') + '日志类型</h3>' +
-      '<span class="more" style="cursor:default">' + list.length + ' 类 · 启用 ' + list.filter(function (x) { return x.enabled; }).length + ' 类 · 默认：' + S.esc((list.filter(function (x) { return x.key === def; })[0] || {}).label || def) + '</span></div>' +
-      '<div class="cfg-list" style="max-height:330px">' + (rows || '<div class="empty" style="padding:18px">暂无类型</div>') + '</div>' +
-      '<div class="hint">这里的配置会同步到「日志查询」的类型筛选、「日志填报」的类型卡片、列表类型标签和导出表格。业务标识（key）固定不可改，改名只影响界面显示，历史日志按标识自动显示当前名称；停用的类型不再出现在筛选和填报页，历史日志不受影响。至少保留 1 类启用。</div></div>';
-    return typeCard + stageBlockHtml();
+    return '<div class="card"><div class="card-head"><h3>' + U.icon('file') + '统一分类字典</h3>' +
+      '<span class="more" style="cursor:default">' + list.length + ' 项 · 启用 ' + list.filter(function (x) { return x.enabled; }).length + ' 项 · 默认：' + S.esc((list.filter(function (x) { return x.id === def; })[0] || {}).name || def) + '</span></div>' +
+      '<div style="display:flex;gap:7px;margin-bottom:10px"><input class="input" id="category-add" placeholder="新增分类，如 秋季学期" style="flex:1">' +
+      '<button class="btn btn-primary btn-sm" onclick="Views.settings.addCategory()">' + U.icon('plus') + '添加</button></div>' +
+      '<div class="cfg-list" style="max-height:400px">' + (rows || '<div class="empty" style="padding:18px">暂无分类</div>') + '</div>' +
+      '<div class="hint">这一份分类同时用于「日志查询」的类型筛选、「新增记录」的阶段选择和「统计报表」的阶段筛选。标「业务」的项绑定报修/巡检/维护/其他等内置行为，删除后不再出现在下拉，但历史日志仍可显示；标「自定义」的项只写入阶段字段。改名只影响后续新建记录，历史记录保留原名称。至少保留 1 项。</div></div>';
   }
-  function saveLogTypes(list, def) {
-    try { S.updateLogTypes(list, def); U.toast('日志类型配置已保存', 'ok'); App.render(); }
+  function saveCategories(list, def) {
+    try { S.updateCategories(list, def); U.toast('分类配置已保存', 'ok'); App.render(); }
     catch (e) { U.toast(e.message, 'err'); }
   }
-  function renameLogType(i, v) {
-    var list = logTypeList(); if (!list[i]) return;
+  function renameCategory(id, v) {
+    var list = categoryList();
+    var x = list.filter(function (y) { return y.id === id; })[0];
+    if (!x) return;
     var n = String(v || '').trim();
-    if (!n) { U.toast('类型名称不能为空', 'warn'); App.render(); return; }
-    list[i].label = n;
-    saveLogTypes(list, S.getState().settings.defaultLogType);
+    if (!n) { U.toast('分类名称不能为空', 'warn'); App.render(); return; }
+    if (list.some(function (y) { return y.id !== id && y.name === n; })) { U.toast('分类名称已存在', 'warn'); App.render(); return; }
+    x.name = n;
+    saveCategories(list, S.getState().settings.defaultCategory);
   }
-  function colorLogType(i, v) {
-    var list = logTypeList(); if (!list[i]) return;
-    list[i].color = String(v || '').trim();
-    saveLogTypes(list, S.getState().settings.defaultLogType);
+  function colorCategory(id, v) {
+    var list = categoryList();
+    var x = list.filter(function (y) { return y.id === id; })[0];
+    if (!x) return;
+    x.color = String(v || '').trim();
+    saveCategories(list, S.getState().settings.defaultCategory);
   }
-  function toggleLogType(key) {
-    var list = logTypeList();
-    var x = list.filter(function (y) { return y.key === key; })[0];
+  function toggleCategory(id) {
+    var list = categoryList();
+    var x = list.filter(function (y) { return y.id === id; })[0];
     if (!x) return;
     if (x.enabled && list.filter(function (y) { return y.enabled; }).length <= 1) {
-      U.toast('至少保留一个启用的日志类型', 'warn'); return;
+      U.toast('至少保留一个启用的分类', 'warn'); return;
     }
     x.enabled = !x.enabled;
-    saveLogTypes(list, S.getState().settings.defaultLogType);
+    saveCategories(list, S.getState().settings.defaultCategory);
   }
-  function setDefaultLogType(key) {
-    var list = logTypeList();
-    var x = list.filter(function (y) { return y.key === key; })[0];
+  function setDefaultCategory(id) {
+    var list = categoryList();
+    var x = list.filter(function (y) { return y.id === id; })[0];
     if (!x) return;
-    if (!x.enabled) { U.toast('请先启用该类型再设为默认', 'warn'); return; }
-    saveLogTypes(list, key);
+    if (!x.enabled) { U.toast('请先启用该分类再设为默认', 'warn'); return; }
+    saveCategories(list, id);
   }
-  function moveLogType(i, d) {
-    var list = logTypeList();
+  function moveCategory(id, d) {
+    var list = categoryList();
+    var i = -1;
+    list.forEach(function (y, k) { if (y.id === id) i = k; });
     var j = i + d;
-    if (j < 0 || j >= list.length) return;
+    if (i < 0 || j < 0 || j >= list.length) return;
     var tmp = list[i]; list[i] = list[j]; list[j] = tmp;
-    saveLogTypes(list, S.getState().settings.defaultLogType);
+    saveCategories(list, S.getState().settings.defaultCategory);
   }
-
-  // ---------- 教学阶段配置（报表筛选口径，与日志类型相互独立） ----------
-  function stageBlockHtml() {
-    var st = S.getState();
-    var list = st.settings.lessonStages || [];
-    var def = st.settings.defaultStage || '';
-    var rows = list.map(function (s, i) {
-      return '<div class="cfg-row">' +
-        '<button class="btn ' + (s === def ? 'btn-primary' : 'btn-ghost') + ' btn-sm" style="min-width:74px" onclick="Views.settings.setDefaultStage(' + i + ')">' +
-          (s === def ? '默认' : '设为默认') + '</button>' +
-        '<input class="inp sm" style="flex:1" value="' + S.esc(s) + '" onchange="Views.settings.renameStage(' + i + ', this.value)">' +
-        '<div class="acts"><button title="删除" onclick="Views.settings.removeStage(' + i + ')">' + U.icon('trash', 14) + '</button></div></div>';
-    }).join('');
-    return '<div class="card" style="margin-top:14px"><div class="card-head"><h3>' + U.icon('calendar') + '教学阶段（报表筛选）</h3>' +
-      '<span class="more" style="cursor:default">' + list.length + ' 项 · 默认：' + S.esc(def || '—') + '</span></div>' +
-      '<div style="display:flex;gap:7px;margin-bottom:10px"><input class="input" id="stage-add" placeholder="新增阶段，如 秋季学期" style="flex:1">' +
-      '<button class="btn btn-primary btn-sm" onclick="Views.settings.addStage()">' + U.icon('plus') + '添加</button></div>' +
-      '<div class="cfg-list" style="max-height:280px">' + (rows || '<div class="empty" style="padding:18px">暂无阶段</div>') + '</div>' +
-      '<div class="hint">这段配置用于「新增记录」的阶段选择与「统计报表」的阶段筛选，与上面的日志类型是两个独立字段，不会互相影响。改名只影响后续新建日志，历史记录保留原阶段名称；没有阶段的历史记录显示「未标注」。</div></div>';
+  function addCategory() {
+    var el = document.getElementById('category-add');
+    var v = String(el ? el.value : '').trim();
+    if (!v) { U.toast('请填写分类名称', 'warn'); return; }
+    var list = categoryList();
+    if (list.some(function (x) { return x.name === v; })) { U.toast('分类已存在', 'warn'); return; }
+    list.push({ id: 'cat_' + Date.now().toString(36), name: v, color: '#8f959e', desc: '', builtinKey: null, enabled: true });
+    saveCategories(list, S.getState().settings.defaultCategory);
+  }
+  function removeCategory(id) {
+    var list = categoryList();
+    if (list.length <= 1) { U.toast('至少保留一个分类', 'warn'); return; }
+    var x = list.filter(function (y) { return y.id === id; })[0];
+    if (!x) return;
+    U.confirm('删除分类', '确定删除分类「<b>' + U.esc(x.name) + '</b>」？历史记录保留原值，仍可查询与导出。', function () {
+      var cur = categoryList();
+      var idx = -1;
+      cur.forEach(function (y, k) { if (y.id === id) idx = k; });
+      if (idx >= 0) cur.splice(idx, 1);
+      saveCategories(cur, S.getState().settings.defaultCategory);
+    }, '删除', true);
   }
 
   function stageList() { return (S.getState().settings.lessonStages || []).slice(); }
@@ -1140,8 +1152,9 @@
     removePart: removePart, partTemplate: partTemplate, pickPartFile: pickPartFile, partFile: partFile,
     savePatrolConfig: savePatrolConfig, addPatrolItem: addPatrolItem, removePatrolItem: removePatrolItem,
     addStage: addStage, renameStage: renameStage, removeStage: removeStage, setDefaultStage: setDefaultStage,
-    renameLogType: renameLogType, colorLogType: colorLogType, toggleLogType: toggleLogType,
-    setDefaultLogType: setDefaultLogType, moveLogType: moveLogType,
+    renameCategory: renameCategory, colorCategory: colorCategory, toggleCategory: toggleCategory,
+    setDefaultCategory: setDefaultCategory, moveCategory: moveCategory,
+    addCategory: addCategory, removeCategory: removeCategory,
     exportSchedule: exportSchedule, scheduleTemplate: scheduleTemplate, pickScheduleFile: pickScheduleFile, scheduleFile: scheduleFile,
     doBackup: doBackup, pickRestoreFile: pickRestoreFile, restoreFile: restoreFile, loadBackups: loadBackups
   };

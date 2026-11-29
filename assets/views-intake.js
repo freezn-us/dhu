@@ -71,10 +71,11 @@
 
   function stageOptions() {
     var st = S.getState();
-    var list = st.settings.lessonStages || [];
-    var def = st.settings.defaultStage || list[0] || '';
-    return list.map(function (s) {
-      return '<option value="' + U.esc(s) + '"' + (s === def ? ' selected' : '') + '>' + U.esc(s) + '</option>';
+    var list = (st.settings.categories || []).filter(function (c) { return c.enabled; });
+    var defCat = list.filter(function (c) { return c.id === st.settings.defaultCategory; })[0] || list[0];
+    var def = defCat ? defCat.name : '';
+    return list.map(function (c) {
+      return '<option value="' + U.esc(c.name) + '"' + (c.name === def ? ' selected' : '') + '>' + U.esc(c.name) + '</option>';
     }).join('');
   }
 
@@ -115,7 +116,7 @@
       '<div class="hint">描述越具体，工程师越能判断要带的工具和备件</div></div>' +
 
       '<div class="field"><label>阶段</label><select class="input" id="i-stage">' + stageOptions() + '</select>' +
-      '<div class="hint">用于报表按阶段统计，可在「基础配置 → 日志阶段」增删改名</div></div>' +
+      '<div class="hint">用于日志查询的类型筛选与统计报表的阶段筛选，可在「基础配置 → 日志类型」统一维护</div></div>' +
 
       '<div class="row-2"><div class="field"><label>设备类别</label><input class="input" id="i-device" list="device-list" placeholder="如 投影仪 / 中控 / 无线麦">' +
       '<datalist id="device-list"><option value="投影仪"><option value="中控/讲台电脑"><option value="扩音设备"><option value="网络/云桌面"><option value="线材/外设"><option value="实物展台"></datalist></div>' +
@@ -273,7 +274,11 @@
     document.getElementById('i-eng').value = '';
     document.getElementById('i-eng-hint').textContent = '仅显示当天当班人员；填教室后会按楼栋推荐并自动选中';
     var stageEl = document.getElementById('i-stage');
-    if (stageEl) stageEl.value = S.getState().settings.defaultStage || '';
+    if (stageEl) {
+      var ss = S.getState().settings;
+      var dc = (ss.categories || []).filter(function (c) { return c.id === ss.defaultCategory; })[0];
+      stageEl.value = dc ? dc.name : (ss.lessonStages[0] || '');
+    }
     fault = ''; urgency = '常规'; autoEngineer = true;
     pickedKbIds = [];
     reRenderFaults();

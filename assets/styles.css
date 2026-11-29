@@ -415,6 +415,9 @@ tbody tr:last-child td{border-bottom:none}
 .pd-item .desc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--sub)}
 .pd-item .tm{font-size:10.5px;color:var(--faint);white-space:nowrap}
 .pd-item .tag{white-space:nowrap;flex-shrink:0}
+.pd-actions{grid-column:1/-1;display:flex;justify-content:flex-end;align-items:center;gap:14px;padding-top:2px}
+.pd-link{border:0;background:transparent;color:var(--blue);font-size:12px;padding:3px 0;cursor:pointer;white-space:nowrap}
+.pd-link:hover{text-decoration:underline;color:var(--blue-deep)}
 .pd-more{font-size:11px;color:#d46b08;margin-top:6px}
 /* 待跟进报修（未解决）板块，与待填报板块同构、不同配色 */
 .pending-bar.waiting{background:#f9f0ff;border-color:#d3adf7}

@@ -3161,7 +3161,13 @@ def _ticket_base_where(from_date, to_date, stage):
     if stage == '__none__':
         where.append('(stage IS NULL OR stage = "")')
     elif stage:
-        where.append('stage = ?'); params.append(stage)
+        # beta.5 统一分类：stage 为分类名称，stageKey 为其绑定的内置 logType（可为空）。
+        # 双字段匹配保证自定义阶段与内置业务类型都能被同一份分类下拉筛出。
+        stage_key = str(request.args.get('stageKey') or '').strip()
+        if stage_key:
+            where.append('(stage = ? OR log_type = ?)'); params.extend([stage, stage_key])
+        else:
+            where.append('stage = ?'); params.append(stage)
     # 无条件时返回 WHERE 1=1，保证调用方统一用 clause + ' AND ...' 拼接不出语法错误
     clause = (' WHERE ' + ' AND '.join(where)) if where else ' WHERE 1=1'
     return clause, params

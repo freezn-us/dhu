@@ -19,9 +19,21 @@
 
   function stageText() {
     if (!stage) return '全部阶段';
-    return stage === '__none__' ? '未标注' : stage;
+    if (stage === '__none__') return '未标注';
+    var c = S.categoryById ? S.categoryById(stage) : null;
+    return c ? c.name : stage;
   }
   function setStage(v) { stage = v || ''; _invalidateMain(); App.render(); }
+  // 统一分类：下拉传分类 id，服务端按「阶段名称 + 内置 logType」双字段匹配。
+  function stageQuery() {
+    if (!stage) return '';
+    if (stage === '__none__') return '&stage=__none__';
+    var c = S.categoryById ? S.categoryById(stage) : null;
+    if (!c) return '&stage=' + encodeURIComponent(stage);
+    var q = '&stage=' + encodeURIComponent(c.name);
+    if (c.builtinKey) q += '&stageKey=' + encodeURIComponent(c.builtinKey);
+    return q;
+  }
 
   function applyPeriod(p) {
     period = p;
@@ -67,8 +79,7 @@
       var seq = ++_mainSeq;
       var reqFrom = from, reqTo = to, reqStage = stage;
       var base = '/api/report';
-      var qs = 'from=' + encodeURIComponent(reqFrom) + '&to=' + encodeURIComponent(reqTo) +
-        (reqStage ? '&stage=' + encodeURIComponent(reqStage) : '');
+      var qs = 'from=' + encodeURIComponent(reqFrom) + '&to=' + encodeURIComponent(reqTo) + stageQuery();
       Promise.all([
         _fetchJson(base + '/summary?' + qs),
         _fetchJson(base + '/trend?' + qs + '&group=day'),
@@ -265,8 +276,8 @@
       '<span style="margin-left:14px;display:flex;align-items:center;gap:6px;font-size:12px;color:#646a73">阶段' +
       '<select onchange="Views.reports.setStage(this.value)" style="border:1px solid #e2e6eb;border-radius:6px;padding:5px 7px">' +
       '<option value="">全部</option>' +
-      (st.settings.lessonStages || []).map(function (n) {
-        return '<option value="' + U.esc(n) + '"' + (stage === n ? ' selected' : '') + '>' + U.esc(n) + '</option>';
+      (S.categories ? S.categories() : []).filter(function (c) { return c.enabled; }).map(function (c) {
+        return '<option value="' + U.esc(c.id) + '"' + (stage === c.id ? ' selected' : '') + '>' + U.esc(c.name) + '</option>';
       }).join('') +
       '<option value="__none__"' + (stage === '__none__' ? ' selected' : '') + '>未标注</option></select></span>' +
       '<span style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;color:#646a73">自定义' +
@@ -538,8 +549,7 @@
     return { name: '配件消耗', rows: rows, widths: [24, 12, 14, 14] };
   }
   function exportPartsCSV() {
-    var qs = 'from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) +
-      (stage ? '&stage=' + encodeURIComponent(stage) : '');
+    var qs = 'from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to) + stageQuery();
     fetch('/api/report/parts.csv?' + qs, { headers: _authHeaders() }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.blob();

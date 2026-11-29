@@ -14,7 +14,7 @@
   var DEVICES = ['中控', '投影', '电脑', '话筒', '功放', '展台', '网络', '幕布', '录播'];
 
   var draft = {
-    type: 'repair', room: '', building: '', date: S.fmtDate(S.nowLocal()),
+    type: 'repair', category: '', stage: '', room: '', building: '', date: S.fmtDate(S.nowLocal()),
     time: S.fmtDT(S.nowLocal()).slice(6, 11), period: '', duration: 20,
     fault: '中控/开机故障', summary: '', detail: '', action: '', result: 'fixed',
     devices: [], parts: '', partsItems: [], helpers: '', remark: '', linkedNo: '', urgency: '常规'
@@ -22,7 +22,7 @@
 
   function resetDraft() {
     draft = {
-      type: 'repair', room: '', building: '', date: S.fmtDate(S.nowLocal()),
+      type: 'repair', category: '', stage: '', room: '', building: '', date: S.fmtDate(S.nowLocal()),
       time: S.fmtDT(S.nowLocal()).slice(6, 11), period: S.periodOf(S.nowLocal()), duration: 20,
       fault: '中控/开机故障', summary: '', detail: '', action: '', result: 'fixed',
       devices: [], parts: '', partsItems: [], helpers: '', remark: '', linkedNo: '', urgency: '常规'
@@ -32,10 +32,16 @@
 
   function render() {
     var st = S.getState();
-    // 类型可在基础配置中改名/停用/改默认，进入填报页时校正草稿类型
-    var enabledTypes = Object.keys(S.LOG_TYPES).filter(function (k) { return S.LOG_TYPES[k].enabled !== false; });
-    if (enabledTypes.indexOf(draft.type) < 0) {
-      draft.type = enabledTypes.indexOf(st.settings.defaultLogType) >= 0 ? st.settings.defaultLogType : (enabledTypes[0] || 'repair');
+    // 分类可在基础配置中增删/停用/改默认，进入填报页时校正草稿分类
+    var cats = S.categories().filter(function (c) { return c.enabled; });
+    var curCat = cats.filter(function (c) { return c.id === draft.category; })[0];
+    if (!curCat) {
+      curCat = cats.filter(function (c) { return c.id === st.settings.defaultCategory; })[0] || cats[0];
+      if (curCat) {
+        draft.category = curCat.id;
+        draft.type = curCat.builtinKey || 'other';
+        draft.stage = curCat.builtinKey ? '' : curCat.name;
+      }
     }
     var pending = S.pendingRepairs();
     var engineers = st.settings.engineers.filter(function (e) { return e.active !== false; });
@@ -44,13 +50,13 @@
     var left = '<div class="entry-main">' +
       '<div class="card entry-card">' +
         '<div class="card-head"><h3><span class="step">1</span>日志类型</h3><span class="more">选择后表单字段会自动匹配</span></div>' +
-        '<div class="type-row" id="type-row">' + Object.keys(S.LOG_TYPES).filter(function (k) {
-          return S.LOG_TYPES[k].enabled !== false || draft.type === k;
-        }).map(function (k) {
-          var t = S.LOG_TYPES[k];
-          return '<button type="button" class="type-card' + (draft.type === k ? ' on' : '') + '" data-type="' + k + '" onclick="Views.logEntry.setType(\'' + k + '\')">' +
-            '<i style="background:' + t.color + '18;color:' + t.color + '">' + U.icon(k === 'repair' ? 'ticket' : k === 'patrol' ? 'check' : k === 'routine' ? 'zap' : 'file', 18) + '</i>' +
-            '<b>' + t.label + '</b><span>' + t.desc + '</span></button>';
+        '<div class="type-row" id="type-row">' + S.categories().filter(function (c) {
+          return c.enabled || c.id === draft.category;
+        }).map(function (c) {
+          var k = c.builtinKey || 'other';
+          return '<button type="button" class="type-card' + (draft.category === c.id ? ' on' : '') + '" data-type="' + S.esc(c.id) + '" onclick="Views.logEntry.setType(\'' + S.esc(c.id) + '\')">' +
+            '<i style="background:' + c.color + '18;color:' + c.color + '">' + U.icon(k === 'repair' ? 'ticket' : k === 'patrol' ? 'check' : k === 'routine' ? 'zap' : 'file', 18) + '</i>' +
+            '<b>' + S.esc(c.name) + '</b><span>' + S.esc(c.desc) + '</span></button>';
         }).join('') + '</div>' +
         (pending.length ? '<div class="form-row full" style="margin-top:14px"><label>关联待填报报修单</label><select id="e-linked" class="inp" onchange="Views.logEntry.linkRepair(this.value)">' +
           '<option value="">不关联</option>' + pending.map(function (t) {
@@ -189,11 +195,14 @@
     updateChecks();
   }
 
-  function setType(k) {
-    if (!S.LOG_TYPES[k] || S.LOG_TYPES[k].enabled === false) return;
+  function setType(id) {
+    var c = S.categoryById ? S.categoryById(id) : null;
+    if (!c || (!c.enabled && c.id !== draft.category)) return;
     read();
-    draft.type = k;
-    if (k === 'patrol' || k === 'routine') draft.source = '主动维护';
+    draft.category = c.id;
+    draft.type = c.builtinKey || 'other';
+    draft.stage = c.builtinKey ? '' : c.name;
+    if (c.builtinKey === 'patrol' || c.builtinKey === 'routine') draft.source = '主动维护';
     App.render();
     afterRender();
   }
@@ -229,7 +238,10 @@
       draft.room = t.room || ''; draft.building = t.building || '';
       draft.fault = t.fault || draft.fault;
       draft.summary = t.desc || draft.summary;
+      var repairCat = S.categories().filter(function (c) { return c.builtinKey === 'repair'; })[0] || {};
+      draft.category = repairCat.id || 'repair';
       draft.type = 'repair';
+      draft.stage = '';
       draft.assignee = t.assignee || draft.assignee;
     }
     App.render();
@@ -284,7 +296,7 @@
       remark: draft.remark,
       urgency: draft.urgency, solved: draft.result === 'fixed',
       status: draft.result === 'fixed' ? 'closed' : 'waiting', result: draft.result,
-      logType: draft.type, source: draft.type === 'repair' ? '日志填报' : '主动维护',
+      logType: draft.type, stage: draft.stage || '', source: draft.type === 'repair' ? '日志填报' : '主动维护',
       operator: App.operator(), callback: ''
     };
     try {
