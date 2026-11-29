@@ -2,10 +2,13 @@
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\run_regression.ps1
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\run_regression.ps1 -WithUi
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\run_regression.ps1 -Full
 # All tests use temp databases and temp ports; they never touch data\dhu_ops.db.
+# -Full : 每日挂账确认 + 四需求全量验收（7 个基线脚本 + 4 个新增脚本，含 3 个浏览器脚本）
 
 param(
-    [switch]$WithUi
+    [switch]$WithUi,
+    [switch]$Full
 )
 
 $ErrorActionPreference = 'Continue'
@@ -24,6 +27,21 @@ $tests = @(
     'tests\test_password_policy.py',
     'tests\test_report_patrol_link.py'
 )
+if ($Full) {
+    $tests = @(
+        'tests\test_state_rev.py',
+        'tests\test_state_perm.py',
+        'tests\test_save_atomic.py',
+        'tests\test_password_policy.py',
+        'tests\test_license_universal.py',
+        'tests\test_daily_ack.py',
+        'tests\test_daily_ack_ui.py',
+        'tests\test_req4_owner.py',
+        'tests\test_req4_parts.py',
+        'tests\test_req4_ui.py',
+        'tests\test_req4_parts_ui.py'
+    )
+}
 if ($WithUi) { $tests += 'tests\ui_selftest.py' }
 
 $failed = @()
