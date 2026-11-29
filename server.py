@@ -2219,14 +2219,31 @@ def ticket_handling(user, no):
         if t.get('locked') or t.get('status') in ('closed', 'cancelled'):
             conn.rollback()
             return jsonify({'error': '该记录已结案并锁定，如需更改请联系管理员走「更正」'}), 403
-        # 需求①：本次处理人只从登录态生成，忽略前端传的 byName / byUser（不可伪造）。
-        # 主档 assignee = 原责任人，永久锁定；表单里的「改派」只写流水。
+        # 登录态身份：byUser 永远是真实登录账号，前端传值无效（反伪造底线）。
         row = conn.execute('SELECT display_name, engineer_name FROM users WHERE name=?',
                            (user,)).fetchone()
         bound_name = str((row['engineer_name'] if row and row['engineer_name'] else '') or '').strip()
         display_name = str((row['display_name'] if row and row['display_name'] else '') or '').strip()
         by_display = display_name or user
-        by_name = bound_name or by_display
+        login_name = bound_name or by_display
+
+        # B15/Q-C-A：业务处理人由前端下拉选定，只覆盖「本次这条流水」的处理人字段。
+        # 老客户端（beta.2）不传 handlerName → 退回登录态身份，保证混版兼容。
+        # 主档 assignee = 原责任人永久锁定；历史流水一条不动。
+        handler_name = str(data.get('handlerName') or '').strip()[:50]
+        duty_names, duty_source = _duty_of(obj, today)
+        prev_handler = str(t.get('lastHandledBy') or t.get('assignee') or '').strip()
+        handler_from_duty = False
+        if handler_name:
+            if handler_name not in duty_names and handler_name != prev_handler:
+                conn.rollback()
+                return jsonify({'error': '本次处理人必须从当天排班人员中选择；'
+                                         '当天未排班时可选全部启用工程师',
+                                'duty': duty_names, 'code': 'HANDLER_NOT_IN_DUTY'}), 400
+            handler_from_duty = handler_name in duty_names
+            by_name = handler_name
+        else:
+            by_name = login_name
         next_assignee = str(data.get('nextAssignee') or data.get('assignee') or '').strip()[:50]
         # 需求④：本次处置携带的配件明细（未传则保留历史 parts 文本不动）
         items, parts_err = _normalize_parts_items(data.get('partsItems'), obj)
@@ -2241,6 +2258,8 @@ def ticket_handling(user, no):
             'seq': seq, 'at': _now_iso(), 'date': today,
             'byUser': user, 'byName': by_name,
             'byDisplayName': by_display, 'bound': bool(bound_name),
+            'handlerName': by_name, 'handlerFromDuty': handler_from_duty,
+            'loginName': login_name,
             'nextAssignee': next_assignee,
             'assignee': next_assignee,   # 兼容键：语义为「后续责任人 / 改派」
             'helpers': str(data.get('helpers') or ''),
@@ -2289,7 +2308,8 @@ def ticket_handling(user, no):
         if not isinstance(t.get('timeline'), list):
             t['timeline'] = []
         t['timeline'].append({'at': rec['at'],
-                              'text': '再次处置 · 第 %d 次：%s' % (seq, action or '现场处理'),
+                              'text': '再次处置 · 第 %d 次 · 处理人：%s：%s' %
+                                      (seq, by_name, action or '现场处理'),
                               'by': by_name, 'type': 'handling'})
         new_rev = cur_rev + 1
         cur = conn.execute('UPDATE state SET json=?, updated_at=?, rev=? WHERE id=1 AND rev=?',
@@ -2306,7 +2326,8 @@ def ticket_handling(user, no):
         conn.commit()
         label = {'fixed': '已修复', 'unfixed': '未解决', 'follow': '待跟进'}[result]
         audit_write(user, '日志', '再次填报处理结果', no,
-                    '第 %d 次处置；结论：%s；%s' % (seq, label, action[:100]))
+                    '第 %d 次处置；处理人：%s（登录人：%s）；结论：%s；%s' %
+                    (seq, by_name, user, label, action[:100]))
         return jsonify({'ok': True, 'rev': new_rev, 'handlingSeq': seq,
                         'status': t['status'], 'result': result, 'handling': rec})
     except sqlite3.OperationalError as e:

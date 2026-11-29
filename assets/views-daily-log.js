@@ -846,9 +846,30 @@
     if (box) box.style.display = (v === 'follow') ? '' : 'none';
   }
 
-  function currentHandlerName() {
-    // 界面展示用；真正落库的处理人由服务端按登录态强制生成，前端传值无效
-    return S.displayName() || S.currentUser() || '当前登录用户';
+  // B15：二次处理人候选。
+  // 口径与服务端 _duty_of 一致：settings.schedule[日期] 优先；无排班则兜底全部启用工程师。
+  // 当前处理人若不在候选内，额外保留一项并标注「非当日排班」（Q-D=A），避免历史单据被迫改人。
+  function handlerOptions(t) {
+    var st = S.getState();
+    var sched = (st.settings && st.settings.schedule) || {};
+    var duty = sched[curDate] || [];
+    var fallback = !duty || !duty.length;
+    var names = (fallback
+      ? ((st.settings && st.settings.engineers) || []).filter(function (e) { return e.active !== false; })
+          .map(function (e) { return e.name; })
+      : duty.slice());
+    var cur = String((t && (t.lastHandledBy || t.assignee)) || '').trim();
+    var extra = (cur && names.indexOf(cur) < 0) ? cur : '';
+    if (extra) names.push(extra);
+    var sel = cur || names[0] || '';
+    var opts = names.map(function (n) {
+      return '<option value="' + S.esc(n) + '"' + (n === sel ? ' selected' : '') + '>' +
+        S.esc(n) + (n === extra ? '（非当日排班）' : '') + '</option>';
+    }).join('');
+    if (!names.length) {
+      opts = '<option value="">（无可选项：请先维护工程师名单或当日排班）</option>';
+    }
+    return { html: opts, names: names, selected: sel, fallback: fallback, extra: extra };
   }
 
   function rehandle(no) {
@@ -857,6 +878,7 @@
     if (t.locked || t.status === 'closed' || t.status === 'cancelled') {
       U.toast('该记录已结案并锁定', 'warn'); return;
     }
+    var hopt = handlerOptions(t);
     var body = '<div class="dl-scope">' +
       '<div class="fr"><label>处理结论 <b>*</b></label><select class="inp" id="rh-result" onchange="Views.dailyLog.onRhResultChange()">' +
       '<option value="unfixed">未解决（继续挂账，每天需值班确认）</option>' +
@@ -866,14 +888,17 @@
       '<div id="rh-follow" style="display:none">' +
       '<div class="fr"><label>预计跟进日 <b>*</b></label><input class="inp" type="date" id="rh-date"></div>' +
       '<div class="fr"><label>后续计划 <b>*</b></label><input class="inp" id="rh-plan" placeholder="如：等厂商寄送主板"></div></div>' +
-      '<div class="fr"><label>原责任人</label><input class="inp" id="rh-owner" value="' + S.esc(t.assignee || '—') + '" readonly></div>' +
-      '<div class="fr"><label>本次处理人</label><input class="inp" id="rh-handler" value="' + S.esc(currentHandlerName()) + '" readonly title="由服务端按登录账号自动记录，不可修改"></div>' +
-      '<div class="fr"><label>后续责任人 / 改派（选填）</label><input class="inp" id="rh-next" placeholder="如需转交他人可填写；只记入本次流水，不改动原责任人"></div>' +
+      '<div class="fr"><label>原责任人<span class="lbl-note">永久锁定，不可修改</span></label>' +
+        '<input class="inp" id="rh-owner" value="' + S.esc(t.assignee || '—') + '" readonly style="opacity:.62;background:#f2f3f5;color:#8f959e" title="原责任人永久锁定"></div>' +
+      '<div class="fr"><label>本次处理人 <b>*</b><span class="lbl-note">从当天排班人员中选择</span></label>' +
+        '<select class="inp" id="rh-handler">' + hopt.html + '</select>' +
+        (hopt.fallback ? '<div class="hint">当日未设排班，候选为全部启用工程师</div>' : '') + '</div>' +
       '<div class="fr"><label>本次新增配件<span class="lbl-note">选填；上一轮配件已保留在处置流水，不会被覆盖</span></label>' +
       (window.PartsEditor ? PartsEditor.render('dl-parts-rh', []) +
         ((t.partsItems || []).length ? '<div class="hint" style="margin-top:4px">上轮登记：' + S.esc(partsTextOf(t.partsItems)) + '</div>' : '')
        : '<div class="hint">配件组件未加载</div>') + '</div>' +
-      '<div class="alert info">本次填写会追加一条处置流水，之前所有处理记录都会完整保留；<b>原责任人不会被覆盖</b>；选择「已修复」后本记录将被锁定。</div>' +
+      '<div class="alert info">本次处理人从当天排班人员中选择，只覆盖<b>本次这条流水</b>的处理人；' +
+        '之前所有处理记录完整保留，<b>原责任人不会被覆盖</b>；系统另记登录账号便于追溯。选择「已修复」后本记录将被锁定。</div>' +
       '</div>';
     U.openDrawer('再次填写处理结果 · ' + no, '', body,
       '<button class="btn btn-ghost" onclick="UI.closeDrawer()">取消</button>' +
@@ -885,8 +910,10 @@
     var result = val('rh-result') || 'unfixed';
     var action = val('rh-action');
     if (!action) { U.toast('请填写本次处理内容', 'warn'); return; }
+    var handler = val('rh-handler');
+    if (!handler) { U.toast('请选择本次处理人', 'warn'); return; }
     var payload = {
-      result: result, action: action, nextAssignee: val('rh-next'),
+      result: result, action: action, handlerName: handler,
       followUpDate: val('rh-date'), followUpPlan: val('rh-plan'),
       partsItems: (window.PartsEditor ? PartsEditor.read('dl-parts-rh') : [])
     };
@@ -1266,7 +1293,7 @@
     stepDuration: stepDuration, setDuration: setDuration, syncDuration: syncDuration,
     fillTicket: fillFromTicket, onAssigneeChanged: onAssigneeChanged,
     loadCarry: loadCarry, ackOne: ackOne, ackAll: ackAll, ackVisible: ackVisible,
-    ackLabel: ackLabel, renderDetail: renderDetail, rehandle: rehandle,
+    ackLabel: ackLabel, renderDetail: renderDetail, rehandle: rehandle, handlerOptions: handlerOptions,
     submitRehandle: submitRehandle, onRhResultChange: onRhResultChange,
     batch: openBatch, parseRooms: parseRooms, doBatch: doBatch,
     filterBatchQk: filterBatchQk, useQkInBatch: useQkInBatch,

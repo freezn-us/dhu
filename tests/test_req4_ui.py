@@ -249,7 +249,7 @@ try:
               'R4-002' not in pg.locator('#dl-carry').inner_text(),
               pg.locator('#dl-carry').inner_text()[:120].replace('\n', ' '))
 
-        # ---- TC-29 UI：再次填写结果表单「原责任人 / 本次处理人 / 改派」三行 ----
+        # ---- TC-29 UI：再次填写结果表单（B15 后：原责任人灰化只读 + 本次处理人下拉，无改派框） ----
         pg.reload(wait_until='load')
         pg.wait_for_timeout(1100)
         pg.evaluate("try{UI.closeDrawer()}catch(e){}")
@@ -261,22 +261,24 @@ try:
               owner.count() == 1 and owner.get_attribute('readonly') is not None and
               owner.input_value() == '张三',
               owner.input_value() if owner.count() else 'missing')
-        check('TC-29 本次处理人只读且非空',
-              handler.count() == 1 and handler.get_attribute('readonly') is not None and
+        check('TC-29 B15 本次处理人为下拉且非空',
+              handler.count() == 1 and
+              handler.evaluate('function(e){return e.tagName}') == 'SELECT' and
               bool(handler.input_value()), handler.input_value() if handler.count() else 'missing')
-        check('TC-29 改派输入框存在', pg.locator('#rh-next').count() == 1, '')
+        check('TC-29 B15 改派输入框已按需求去掉', pg.locator('#rh-next').count() == 0, '')
         pg.locator('#rh-result').select_option('unfixed')
-        pg.locator('#rh-action').fill('B9 浏览器再次处置')
-        pg.locator('#rh-next').fill('李四')
+        pg.locator('#rh-action').fill('B15 浏览器再次处置')
+        handler.select_option('李四')
         pg.locator('button', has_text='提交本次结果').click()
         pg.wait_for_timeout(1100)
         st = api('/api/state', token=token)
         t9 = next(x for x in st['tickets'] if x['no'] == 'R4-006')
         rec9 = (t9.get('handlingRecords') or [])[-1]
         check('TC-29 提交后主档 assignee 不变', t9['assignee'] == '张三', t9['assignee'])
-        check('TC-29 改派只进流水 nextAssignee',
-              rec9.get('nextAssignee') == '李四', rec9.get('nextAssignee'))
-        check('TC-29 本次处理人由服务端登录态生成',
+        check('TC-29 B15 流水处理人 = 下拉所选李四',
+              rec9.get('byName') == '李四' and rec9.get('handlerName') == '李四',
+              (rec9.get('byName'), rec9.get('handlerName')))
+        check('TC-29 B15 byUser 仍为真实登录账号 admin（反伪造）',
               rec9.get('byUser') == 'admin', rec9.get('byUser'))
 
         # TC-39 故意触发的 400 属预期业务响应，不算 JS 崩溃
