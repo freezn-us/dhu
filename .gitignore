@@ -63,6 +63,7 @@ docs/_screens/
 
 # --- 编辑器 / 操作系统 ---
 .memsearch/
+.trae/
 .vscode/
 .idea/
 Thumbs.db

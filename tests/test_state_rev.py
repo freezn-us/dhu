@@ -27,6 +27,8 @@ PORT = free_port()
 # 独立临时目录：DB 与试用授权同处一目录，避免 %TEMP% 下旧授权失效导致只读
 TMP_DIR = tempfile.mkdtemp(prefix='dhu_revtest_')
 DB = os.path.join(TMP_DIR, 'dhu_ops.db')
+# 测试隔离：临时目录自带有效试用授权，避免服务回退命中项目根目录的跨机器失效授权
+sys.path.insert(0, ROOT); __import__('license_key')._make_trial(TMP_DIR)
 if os.path.exists(DB):
     os.remove(DB)
 

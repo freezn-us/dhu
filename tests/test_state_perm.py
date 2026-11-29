@@ -40,6 +40,8 @@ PORT = free_port()
 # 因机器码变化失效，把测试带进「只读宽限」状态。
 TMP_DIR = tempfile.mkdtemp(prefix='dhu_permtest_')
 DB = os.path.join(TMP_DIR, 'dhu_ops.db')
+# 测试隔离：临时目录自带有效试用授权，避免服务回退命中项目根目录的跨机器失效授权
+sys.path.insert(0, ROOT); __import__('license_key')._make_trial(TMP_DIR)
 
 
 def req(path, token=None, data=None, method=None, raw_body=None):
