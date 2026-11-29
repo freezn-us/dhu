@@ -1154,9 +1154,11 @@
       t.handlingRecords.push({
         seq: t.handlingSeq, at: prevAt, date: fmtDate(prevAt),
         byUser: t.createdBy || '', byName: prevAssignee,
-        assignee: prevAssignee, helpers: prevHelpers, result: prevResult || 'follow',
+        byDisplayName: prevAssignee, bound: false,
+        nextAssignee: '', assignee: prevAssignee,
+        helpers: prevHelpers, result: prevResult || 'follow',
         action: prevAction, detail: prevDetail, parts: prevParts,
-        type: 'handling', migrated: false
+        partsItems: [], type: 'handling', migrated: false
       });
     }
     t.action = input.action || '';
@@ -1164,7 +1166,10 @@
     t.parts = input.parts || '';
     t.devices = input.devices || t.devices || '';
     t.device = t.devices;
-    t.assignee = input.assignee || t.assignee || '';
+    // 需求①：原责任人锁定。仅首次填报（原值为空）时初始化，之后任何再次处置都不覆盖；
+    // 表单里的「改派」只写入本次流水的 nextAssignee。
+    if (!t.assignee) t.assignee = input.assignee || '';
+    var nextAssignee = String(input.nextAssignee || input.reassign || '').trim();
     t.helpers = input.helpers || '';
     t.durationMin = duration;
     t.resolvedAt = resolvedAt;
@@ -1189,19 +1194,23 @@
       var existing = t.kbRefs || [];
       t.kbRefs = existing.concat(input.kbRefs.filter(function (id) { return existing.indexOf(id) < 0; }));
     }
-    t.timeline.push({ at: resolvedAt, text: (solved ? '日志补录完成：' : '暂未解决，转待跟进：') + (t.action || '现场处理'), by: t.assignee || input.operator || '当班工程师', type: solved ? 'close' : 'waiting' });
+    t.timeline.push({ at: resolvedAt, text: (solved ? '日志补录完成：' : '暂未解决，转待跟进：') + (t.action || '现场处理'), by: displayName() || currentUser() || input.operator || '当班工程师', type: solved ? 'close' : 'waiting' });
     // 本次处置也追加一条流水；历史永远不被覆盖或删除
     t.handlingSeq = (t.handlingSeq || 0) + 1;
     t.handlingRecords.push({
       seq: t.handlingSeq, at: resolvedAt, date: dateStr,
-      byUser: currentUser() || '', byName: t.assignee || input.operator || '当班工程师',
-      assignee: t.assignee || '', helpers: t.helpers || '', result: t.result,
+      byUser: currentUser() || '',
+      byName: displayName() || currentUser() || input.operator || '当班工程师',
+      byDisplayName: displayName() || currentUser() || '', bound: false,
+      nextAssignee: nextAssignee, assignee: nextAssignee,
+      helpers: t.helpers || '', result: t.result,
       action: t.action || '', detail: t.detail || '', parts: t.parts || '',
+      partsItems: [],
       followUpDate: t.followUpDate || '', followUpPlan: t.followUpPlan || '',
       type: 'handling', migrated: false
     });
     t.lastHandledAt = resolvedAt;
-    t.lastHandledBy = t.assignee || currentUser() || '';
+    t.lastHandledBy = displayName() || currentUser() || '';
     save();
     audit('日志', '填报处理结果', no, auditLogRef(t) + '：处理结果「' + (t.action || '未填写') + '」；状态：' + (solved ? '已修复' : '待跟进'));
     return t;

@@ -249,6 +249,36 @@ try:
               'R4-002' not in pg.locator('#dl-carry').inner_text(),
               pg.locator('#dl-carry').inner_text()[:120].replace('\n', ' '))
 
+        # ---- TC-29 UI：再次填写结果表单「原责任人 / 本次处理人 / 改派」三行 ----
+        pg.reload(wait_until='load')
+        pg.wait_for_timeout(1100)
+        pg.evaluate("try{UI.closeDrawer()}catch(e){}")
+        pg.evaluate("Views.dailyLog.rehandle('R4-006')")
+        pg.wait_for_timeout(450)
+        owner = pg.locator('#rh-owner')
+        handler = pg.locator('#rh-handler')
+        check('TC-29 原责任人只读且显示原值',
+              owner.count() == 1 and owner.get_attribute('readonly') is not None and
+              owner.input_value() == '张三',
+              owner.input_value() if owner.count() else 'missing')
+        check('TC-29 本次处理人只读且非空',
+              handler.count() == 1 and handler.get_attribute('readonly') is not None and
+              bool(handler.input_value()), handler.input_value() if handler.count() else 'missing')
+        check('TC-29 改派输入框存在', pg.locator('#rh-next').count() == 1, '')
+        pg.locator('#rh-result').select_option('unfixed')
+        pg.locator('#rh-action').fill('B9 浏览器再次处置')
+        pg.locator('#rh-next').fill('李四')
+        pg.locator('button', has_text='提交本次结果').click()
+        pg.wait_for_timeout(1100)
+        st = api('/api/state', token=token)
+        t9 = next(x for x in st['tickets'] if x['no'] == 'R4-006')
+        rec9 = (t9.get('handlingRecords') or [])[-1]
+        check('TC-29 提交后主档 assignee 不变', t9['assignee'] == '张三', t9['assignee'])
+        check('TC-29 改派只进流水 nextAssignee',
+              rec9.get('nextAssignee') == '李四', rec9.get('nextAssignee'))
+        check('TC-29 本次处理人由服务端登录态生成',
+              rec9.get('byUser') == 'admin', rec9.get('byUser'))
+
         # TC-39 故意触发的 400 属预期业务响应，不算 JS 崩溃
         js_errors = [e for e in errors if not e.startswith('console: Failed to load resource')]
         check('无 JS 运行时错误', not js_errors, js_errors[:3])

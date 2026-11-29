@@ -840,6 +840,11 @@
     if (box) box.style.display = (v === 'follow') ? '' : 'none';
   }
 
+  function currentHandlerName() {
+    // 界面展示用；真正落库的处理人由服务端按登录态强制生成，前端传值无效
+    return S.displayName() || S.currentUser() || '当前登录用户';
+  }
+
   function rehandle(no) {
     var t = S.findTicket(no);
     if (!t) { U.toast('记录不存在', 'warn'); return; }
@@ -855,8 +860,10 @@
       '<div id="rh-follow" style="display:none">' +
       '<div class="fr"><label>预计跟进日 <b>*</b></label><input class="inp" type="date" id="rh-date"></div>' +
       '<div class="fr"><label>后续计划 <b>*</b></label><input class="inp" id="rh-plan" placeholder="如：等厂商寄送主板"></div></div>' +
-      '<div class="fr"><label>责任人</label><input class="inp" id="rh-assignee" value="' + S.esc(t.assignee || meName() || '') + '"></div>' +
-      '<div class="alert info">本次填写会追加一条处置流水，之前所有处理记录都会完整保留；选择「已修复」后本记录将被锁定。</div>' +
+      '<div class="fr"><label>原责任人</label><input class="inp" id="rh-owner" value="' + S.esc(t.assignee || '—') + '" readonly></div>' +
+      '<div class="fr"><label>本次处理人</label><input class="inp" id="rh-handler" value="' + S.esc(currentHandlerName()) + '" readonly title="由服务端按登录账号自动记录，不可修改"></div>' +
+      '<div class="fr"><label>后续责任人 / 改派（选填）</label><input class="inp" id="rh-next" placeholder="如需转交他人可填写；只记入本次流水，不改动原责任人"></div>' +
+      '<div class="alert info">本次填写会追加一条处置流水，之前所有处理记录都会完整保留；<b>原责任人不会被覆盖</b>；选择「已修复」后本记录将被锁定。</div>' +
       '</div>';
     U.openDrawer('再次填写处理结果 · ' + no, '', body,
       '<button class="btn btn-ghost" onclick="UI.closeDrawer()">取消</button>' +
@@ -869,7 +876,7 @@
     var action = val('rh-action');
     if (!action) { U.toast('请填写本次处理内容', 'warn'); return; }
     var payload = {
-      result: result, action: action, assignee: val('rh-assignee'),
+      result: result, action: action, nextAssignee: val('rh-next'),
       followUpDate: val('rh-date'), followUpPlan: val('rh-plan')
     };
     if (result === 'follow' && (!payload.followUpDate || !payload.followUpPlan)) {
@@ -880,9 +887,11 @@
       if (t && d.handling) {
         t.status = d.status; t.result = d.result; t.currentResult = d.result;
         t.locked = (d.status === 'closed'); t.solved = (d.status === 'closed');
-        t.action = d.handling.action; t.assignee = d.handling.assignee;
+        // 需求①：原责任人 t.assignee 保持不动；只更新「最近处理人」冗余展示字段
+        t.action = d.handling.action;
         t.detail = d.handling.detail; t.parts = d.handling.parts; t.helpers = d.handling.helpers;
-        t.lastHandledAt = d.handling.at; t.lastHandledBy = d.handling.byName;
+        t.lastHandledAt = d.handling.at;
+        t.lastHandledBy = d.handling.byName || d.handling.byDisplayName || '';
         t.handlingSeq = d.handlingSeq;
         if (!Array.isArray(t.handlingRecords)) t.handlingRecords = [];
         t.handlingRecords.push(d.handling);

@@ -2091,15 +2091,23 @@ def ticket_handling(user, no):
         if t.get('locked') or t.get('status') in ('closed', 'cancelled'):
             conn.rollback()
             return jsonify({'error': '该记录已结案并锁定，如需更改请联系管理员走「更正」'}), 403
-        row = conn.execute('SELECT display_name, engineer_name FROM users WHERE name=?', (user,)).fetchone()
-        by_name = str((row['engineer_name'] if row and row['engineer_name'] else
-                       (row['display_name'] if row else '') or user))
+        # 需求①：本次处理人只从登录态生成，忽略前端传的 byName / byUser（不可伪造）。
+        # 主档 assignee = 原责任人，永久锁定；表单里的「改派」只写流水。
+        row = conn.execute('SELECT display_name, engineer_name FROM users WHERE name=?',
+                           (user,)).fetchone()
+        bound_name = str((row['engineer_name'] if row and row['engineer_name'] else '') or '').strip()
+        display_name = str((row['display_name'] if row and row['display_name'] else '') or '').strip()
+        by_display = display_name or user
+        by_name = bound_name or by_display
+        next_assignee = str(data.get('nextAssignee') or data.get('assignee') or '').strip()[:50]
         seq = int(t.get('handlingSeq') or 0) + 1
         action = str(data.get('action') or '')[:500]
         rec = {
             'seq': seq, 'at': _now_iso(), 'date': today,
             'byUser': user, 'byName': by_name,
-            'assignee': str(data.get('assignee') or by_name),
+            'byDisplayName': by_display, 'bound': bool(bound_name),
+            'nextAssignee': next_assignee,
+            'assignee': next_assignee,   # 兼容键：语义为「后续责任人 / 改派」
             'helpers': str(data.get('helpers') or ''),
             'result': result, 'action': action,
             'detail': str(data.get('detail') or '')[:1000],
@@ -2134,10 +2142,10 @@ def ticket_handling(user, no):
             t['solved'] = False
             t['followUpDate'] = rec['followUpDate']
             t['followUpPlan'] = rec['followUpPlan']
-        # 兼容旧字段：mart / 报表 / 导出仍读 action / assignee / result
+        # 兼容旧字段：mart / 报表 / 导出仍读 action / result。
+        # 注意：assignee 是「原责任人」，此处刻意不写，任何再次处置都不得覆盖。
         t['result'] = result
         t['action'] = action
-        t['assignee'] = rec['assignee']
         t['helpers'] = rec['helpers']
         t['detail'] = rec['detail']
         t['parts'] = rec['parts']
