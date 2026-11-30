@@ -3,22 +3,28 @@
   'use strict';
   var S = window.Store, U = window.UI;
   var curDate = S.fmtDate(S.nowLocal());
+  var curBuilding = '';
 
   function render() {
     var date = curDate;
-    var summary = S.patrolSummary(date);
+    var summary = S.patrolSummary(date, curBuilding);
     var duty = dutyOf(date);
     var isToday = date === S.fmtDate(S.nowLocal());
+    var bOpts = S.patrolBuildings(date).map(function (b) {
+      return '<option value="' + S.esc(b) + '"' + (curBuilding === b ? ' selected' : '') + '>' + S.esc(b) + '</option>';
+    }).join('');
 
-    var history = historyRows(7);
+    var history = historyRows(7, curBuilding);
 
     return '<div class="page-head"><div><div class="page-title">巡视管理</div>' +
       '<div class="page-sub">每天自动生成 3 个时段的巡视任务；打卡后自动写入一条巡检日志，发现异常可直接转报修</div></div>' +
       '<div class="head-actions">' + U.datepicker({ id: 'pt-date', value: date, max: S.fmtDate(S.nowLocal()), onPick: 'Views.patrol.setDate(__V__)', width: 150 }) +
+      '<select class="inp sm" id="pt-building" style="width:130px" onchange="Views.patrol.setBuilding(this.value)">' +
+        '<option value="">全部楼栋</option>' + bOpts + '</select>' +
       '<button class="btn btn-primary btn-sm" onclick="Views.patrol.gotoLog()">' + U.icon('calendar') + '查看当日日志</button></div></div>' +
 
       '<div class="patrol-stats">' +
-        statCard('今日任务', summary.total, S.PERIODS.length + ' 个时段自动生成', '#1677ff', 'calendar') +
+        statCard('今日任务', summary.total, S.PERIODS.length + ' 时段 × ' + (S.activeBuildings().length || 1) + ' 楼栋自动生成', '#1677ff', 'calendar') +
         statCard('已完成', summary.done, '完成率 ' + (summary.total ? Math.round(summary.done / summary.total * 100) : 0) + '%', '#52c41a', 'check') +
         statCard('待打卡', summary.pending, summary.pending ? '请按时完成巡视' : '今日巡视已完成', summary.pending ? '#fa8c16' : '#52c41a', 'clock') +
         statCard('异常项', summary.abnormal, summary.abnormal ? '已生成异常记录' : '暂无异常', summary.abnormal ? '#f5222d' : '#8f959e', 'alert') +
@@ -40,10 +46,10 @@
 
         '<div><div class="card"><div class="card-head"><h3>' + (isToday ? '今日' : date) + '巡视任务</h3>' +
           '<span class="more">共 ' + summary.total + ' 项 · 来源：自动生成</span></div>' +
-          '<div class="table-scroll"><table class="logtable patrol-table"><thead><tr><th>时段</th><th>计划时间</th><th>巡视范围</th><th>负责人</th><th>检查进度</th><th>状态</th><th style="width:150px">操作</th></tr></thead><tbody>' +
+          '<div class="table-scroll"><table class="logtable patrol-table"><thead><tr><th>时段</th><th>楼栋</th><th>计划时间</th><th>巡视范围</th><th>负责人</th><th>检查进度</th><th>状态</th><th style="width:150px">操作</th></tr></thead><tbody>' +
           summary.list.map(function (t) { return taskRow(t); }).join('') +
           '</tbody></table></div>' +
-          '<div class="add-row"><span class="batch-hint">巡视任务每天 0 点自动生成，无需手工创建；打卡后可在日志中查看</span></div></div>' +
+          '<div class="add-row"><span class="batch-hint">巡视任务每天按「时段 × 教室档案楼栋」自动生成，无需手工创建；打卡后可在日志中查看</span></div></div>' +
 
         '<div class="card" style="margin-top:16px"><div class="card-head"><h3>' + U.icon('shield') + '巡视检查标准</h3></div>' +
           '<div class="std-grid">' + S.PATROL_ITEMS.map(function (it, i) {
@@ -54,7 +60,10 @@
           '<div class="table-scroll"><table class="logtable"><thead><tr><th>日期</th>' + S.PERIODS.map(function (p) { return '<th>' + S.esc(p.name) + '</th>'; }).join('') + '<th>完成率</th><th>异常</th></tr></thead><tbody>' +
           history.map(function (h) {
             return '<tr><td class="mono">' + h.date + '</td>' + h.slots.map(function (s) {
-              return '<td>' + (s.status === 'done' ? '<span class="tag tag-green">' + (s.auto ? '自动完成' : '已打卡') + '</span>' : s.status === 'missed' ? '<span class="tag tag-gray">未打卡</span>' : '<span class="tag tag-orange">待打卡</span>') + '</td>';
+              var txt = !s.total ? '—' : s.done === s.total ? (s.auto ? '自动完成' : '已打卡') :
+                s.done ? ('完成 ' + s.done + '/' + s.total) : s.pending ? ('待打卡 ' + s.pending) : '未打卡';
+              var cls = s.total && s.done === s.total ? 'tag-green' : s.pending ? 'tag-orange' : 'tag-gray';
+              return '<td><span class="tag ' + cls + '">' + txt + '</span></td>';
             }).join('') + '<td><b>' + h.rate + '%</b></td><td>' + (h.abnormal ? '<span class="tag tag-red">' + h.abnormal + '</span>' : '<span class="tag tag-green">0</span>') + '</td></tr>';
           }).join('') + '</tbody></table></div></div>' +
         '</div>' +
@@ -73,6 +82,7 @@
     var fail = S.PATROL_ITEMS.filter(function (it) { return (t.results || {})[it.key] === 'fail'; }).length;
     var statusTag = t.status === 'done' ? '<span class="tag tag-green">' + (t.auto ? '自动完成' : '已完成') + '</span>' : t.status === 'missed' ? '<span class="tag tag-gray">未完成</span>' : '<span class="tag tag-orange">待打卡</span>';
     return '<tr><td><b style="color:' + pi.color + '">' + pi.name + '</b></td>' +
+      '<td>' + (t.building ? '<span class="tag tag-blue">' + S.esc(t.building) + '</span>' : '<span class="tag tag-gray">全校</span>') + '</td>' +
       '<td class="mono">' + pi.time + '</td><td>' + S.esc(t.plan || '全校教室') + (t.abnormal ? '<div class="sub" style="color:#f5222d">' + S.esc(t.abnormal) + '</div>' : '') + '</td>' +
       '<td>' + S.esc(t.assignee || '—') + '</td>' +
       '<td>' + (t.status === 'done' ? '<div class="prog"><i style="width:' + Math.round((done + fail) / total * 100) + '%"></i></div><span class="sub">' + done + '/' + total + ' 正常' + (fail ? ' · ' + fail + ' 异常' : '') + '</span>' :
@@ -83,21 +93,29 @@
         '<button class="btn btn-primary btn-sm" onclick="Views.patrol.checkin(\'' + S.esc(t.id) + '\')">' + U.icon('check') + '打卡</button>') + '</td></tr>';
   }
 
-  function historyRows(days) {
+  function historyRows(days, building) {
     var out = [];
     var st = S.getState();
     for (var i = days - 1; i >= 0; i--) {
       var d = new Date(); d.setDate(d.getDate() - i);
       var ds = S.dateKey(d);
       var slots = S.PERIODS.map(function (p) {
-        var t = (st.patrols || []).filter(function (x) { return x.date === ds && x.period === p.key; })[0];
-        return { period: p.key, status: t ? t.status : 'pending', auto: !!(t && t.auto) };
+        var ts = (st.patrols || []).filter(function (x) {
+          return x.date === ds && x.period === p.key && !x.legacyHidden && (!building || x.building === building);
+        });
+        var done = ts.filter(function (x) { return x.status === 'done'; }).length;
+        var pending = ts.filter(function (x) { return x.status === 'pending'; }).length;
+        var auto = ts.some(function (x) { return x.auto && x.status === 'done'; });
+        return { total: ts.length, done: done, pending: pending, auto: auto };
       });
-      var done = slots.filter(function (s) { return s.status === 'done'; }).length;
-      var abnormal = (st.patrols || []).filter(function (x) { return x.date === ds; }).reduce(function (a, x) {
+      var total = slots.reduce(function (a, s) { return a + s.total; }, 0);
+      var doneAll = slots.reduce(function (a, s) { return a + s.done; }, 0);
+      var abnormal = (st.patrols || []).filter(function (x) {
+        return x.date === ds && !x.legacyHidden && (!building || x.building === building);
+      }).reduce(function (a, x) {
         return a + Object.keys(x.results || {}).filter(function (k) { return x.results[k] === 'fail'; }).length;
       }, 0);
-      out.push({ date: ds, slots: slots, rate: Math.round(done / 3 * 100), abnormal: abnormal });
+      out.push({ date: ds, slots: slots, rate: total ? Math.round(doneAll / total * 100) : 0, abnormal: abnormal });
     }
     return out;
   }
@@ -110,11 +128,14 @@
   function checkin(id) {
     var t = findTask(id);
     if (!t) { U.toast('巡视任务不存在', 'err'); return; }
-    var roomOpts = S.getState().settings.rooms.filter(function (r) { return r.active !== false; }).map(function (r) {
+    var roomOpts = S.getState().settings.rooms.filter(function (r) {
+      return r.active !== false && (!t.building || (r.building || '') === t.building);
+    }).map(function (r) {
       return { value: r.no, label: r.no, sub: r.building || '' };
     });
     var body = '<div class="form">' +
-      '<div class="alert info">' + S.esc(t.name) + ' · ' + S.esc(S.periodInfo(t.period).time) + ' · 请逐项确认检查结果</div>' +
+      '<div class="alert info">' + S.esc(t.name) + ' · ' + S.esc(S.periodInfo(t.period).time) +
+      (t.building ? ' · 巡视范围：' + S.esc(t.building) : '') + ' · 请逐项确认检查结果</div>' +
       '<div class="check-grid">' + S.PATROL_ITEMS.map(function (it) {
         return '<div class="check-row"><div><b>' + S.esc(it.name) + '</b><span>' + S.esc(it.std) + '</span></div>' +
           '<div class="seg"><label class="on"><input type="radio" name="ck-' + it.key + '" value="pass" checked onchange="Views.patrol.emitChange()">正常</label>' +
@@ -289,7 +310,8 @@
     var done = t.status === 'done';
     var body = '<div class="form">' +
       '<div class="alert ' + (done ? 'ok' : 'warn') + '">' + S.esc(t.name) + ' · ' + S.esc(t.date) + ' · ' + S.esc(S.periodInfo(t.period).time) +
-      ' · ' + (done ? '已于 ' + S.fmtDT(t.at) + ' ' + (t.auto ? '由系统自动完成（超过计划结束时间未打卡）' : '打卡') : '尚未打卡') + '</div>' +
+      ' · ' + (t.building ? '范围：' + S.esc(t.building) + ' · ' : '') +
+      (done ? '已于 ' + S.fmtDT(t.at) + ' ' + (t.auto ? '由系统自动完成（超过计划结束时间未打卡）' : '打卡') : '尚未打卡') + '</div>' +
       '<div class="check-grid">' + S.PATROL_ITEMS.map(function (it) {
         var v = t.results[it.key];
         return '<div class="check-row"><div><b>' + S.esc(it.name) + '</b><span>' + S.esc(it.std) + '</span></div>' +
@@ -326,11 +348,13 @@
     if (d > S.fmtDate(S.nowLocal())) { U.toast('不能选择今天之后的日期', 'err'); App.render(); return; }
     curDate = d; App.render();
   }
+  function setBuilding(v) { curBuilding = String(v || ''); App.render(); }
   function gotoLog() { App.go('daily-log'); }
 
   window.Views = window.Views || {};
   window.Views.patrol = {
-    render: render, setDate: setDate, gotoLog: gotoLog, checkin: checkin, saveCheckin: saveCheckin,
+    render: render, setDate: setDate, setBuilding: setBuilding, gotoLog: gotoLog,
+    checkin: checkin, saveCheckin: saveCheckin,
     detail: detail, emitChange: emitChange, checkinAll: checkinAll
   };
 })();

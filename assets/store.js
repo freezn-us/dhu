@@ -980,58 +980,102 @@
     return tickets;
   }
 
-  // 每日 3 个时段巡视任务（首次访问某天时自动生成）
+  // 巡视范围：档案页启用教室的楼栋实时去重；没有档案楼栋时退回一条「全校」任务。
+  function activeBuildings(st) {
+    st = st || getState();
+    var seen = {}, out = [];
+    (((st || {}).settings || {}).rooms || []).forEach(function (r) {
+      if (!r || r.active === false) return;
+      var b = String(r.building || '').trim();
+      if (!b || seen[b]) return;
+      seen[b] = 1; out.push(b);
+    });
+    return out;
+  }
+  function patrolTaskId(dateStr, period, building) {
+    var id = 'PT-' + String(dateStr).replace(/-/g, '') + '-' + period;
+    if (building) id += '-' + String(building).replace(/[^0-9A-Za-z\u4e00-\u9fa5]/g, '');
+    return id;
+  }
+  function patrolTaskName(periodName, building) {
+    return periodName + '巡检' + (building ? ' · ' + building : '');
+  }
+  function patrolScope(building, p) {
+    return building ? (building + '教室巡视') : p.plan;
+  }
+
+  // 每日「时段 × 档案楼栋」巡视任务（首次访问某天时自动生成）
   function seedPatrols(st) {
     var out = [];
     var now = nowLocal();
+    var buildings = activeBuildings(st);
+    if (!buildings.length) buildings = [''];
     for (var i = 6; i >= 0; i--) {
       var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
       var ds = dateKey(d);
       PERIODS.forEach(function (p) {
         var done = i > 0;
         if (i === 0) done = now.getHours() >= Math.ceil(p.startHour) + 2;
-        var task = {
-          id: 'PT-' + ds.replace(/-/g, '') + '-' + p.key,
-          date: ds, period: p.key, name: p.name + '巡检', plan: p.plan,
-          assignee: i % 2 ? '李巍巍' : '周佳辉',
-          status: done ? 'done' : (i === 0 ? 'pending' : 'missed'),
-          results: {}, at: done ? addMin(periodStart(ds, p.key), 25 + i * 3) : '',
-          by: done ? (i % 2 ? '李巍巍' : '周佳辉') : '', remark: '',
-          abnormal: '', logNo: '', repairNo: ''
-        };
-        if (done) PATROL_ITEMS.forEach(function (it) { task.results[it.key] = 'pass'; });
-        if (i === 1 && p.key === 'pm') {
-          task.abnormal = '2213 话筒无声，已转报修';
-          task.results.yp = 'fail';
-          task.repairNo = '';
-        }
-        out.push(task);
+        buildings.forEach(function (b) {
+          var eng = i % 2 ? '李巍巍' : '周佳辉';
+          var task = {
+            id: patrolTaskId(ds, p.key, b),
+            date: ds, period: p.key, name: patrolTaskName(p.name, b),
+            plan: patrolScope(b, p), building: b,
+            assignee: eng,
+            status: done ? 'done' : (i === 0 ? 'pending' : 'missed'),
+            results: {}, at: done ? addMin(periodStart(ds, p.key), 25 + i * 3) : '',
+            by: done ? eng : '', remark: '',
+            abnormal: '', logNo: '', repairNo: ''
+          };
+          if (done) PATROL_ITEMS.forEach(function (it) { task.results[it.key] = 'pass'; });
+          if (i === 1 && p.key === 'pm' && b === buildings[0]) {
+            task.abnormal = '2213 话筒无声，已转报修';
+            task.results.yp = 'fail';
+            task.repairNo = '';
+          }
+          out.push(task);
+        });
       });
     }
     return out;
   }
 
-  // 确保某天有 3 个巡视任务（打开巡视/日志页时调用）
+  // 确保某天有「时段 × 楼栋」任务；升级前的无楼栋任务保留但不显示在巡视页（历史不回填）
   function ensurePatrols(dateStr) {
     var st = getState();
     dateStr = dateStr || fmtDate(nowLocal());
-    var exists = (st.patrols || []).filter(function (p) { return p.date === dateStr; });
-    if (exists.length !== PERIODS.length) {
-      var created = false;
-      PERIODS.forEach(function (p) {
-        if (exists.some(function (x) { return x.period === p.key; })) return;
+    var today = fmtDate(nowLocal());
+    var all = (st.patrols || []).filter(function (p) { return p && p.date === dateStr && !p.legacyHidden; });
+    var legacy = all.filter(function (p) { return !p.building; });
+    var created = false;
+    if (legacy.length && dateStr < today) {   // 历史日期：原样保留，不回填楼栋
+      autoCompleteOverduePatrols();
+      return all;
+    }
+    if (legacy.length) {                       // 今日/未来：升级前任务留档但不显示
+      legacy.forEach(function (p) { p.legacyHidden = true; });
+      all = all.filter(function (p) { return !p.legacyHidden; });
+      created = true;
+    }
+    var buildings = activeBuildings(st);
+    if (!buildings.length) buildings = [''];
+    PERIODS.forEach(function (p) {
+      buildings.forEach(function (b) {
+        var id = patrolTaskId(dateStr, p.key, b);
+        if (all.some(function (x) { return x.id === id; })) return;
         st.patrols.push({
-          id: 'PT-' + dateStr.replace(/-/g, '') + '-' + p.key,
-          date: dateStr, period: p.key, name: p.name + '巡检', plan: p.plan,
-          assignee: '当班工程师', status: dateStr < fmtDate(nowLocal()) ? 'missed' : 'pending',
+          id: id, date: dateStr, period: p.key, name: patrolTaskName(p.name, b),
+          plan: patrolScope(b, p), building: b,
+          assignee: '当班工程师', status: dateStr < today ? 'missed' : 'pending',
           results: {}, at: '', by: '', remark: '', abnormal: '', logNo: '', repairNo: ''
         });
         created = true;
       });
-      if (created) save();
-    }
+    });
+    if (created) save();
     autoCompleteOverduePatrols();
-    return st.patrols.filter(function (p) { return p.date === dateStr; });
+    return st.patrols.filter(function (p) { return p && p.date === dateStr && !p.legacyHidden; });
   }
 
   // 巡视超过计划结束时间仍未打卡 → 自动完成并生成巡检日志
@@ -1041,7 +1085,7 @@
     var now = nowLocal();
     var nowHour = now.getHours() + now.getMinutes() / 60;
     getState().patrols.filter(function (p) {
-      return p.status === 'pending';
+      return p.status === 'pending' && !p.legacyHidden;
     }).forEach(function (task) {
       if (!task.date || task.date > today) return;                 // 未来日期的任务暂不处理
       var p = periodInfo(task.period);
@@ -1343,8 +1387,22 @@
   // ---------- 巡视 ----------
   function patrolsOf(dateStr) {
     return ensurePatrols(dateStr).sort(function (a, b) {
-      return PERIODS.map(function (p) { return p.key; }).indexOf(a.period) - PERIODS.map(function (p) { return p.key; }).indexOf(b.period);
+      var pa = PERIODS.map(function (p) { return p.key; }).indexOf(a.period);
+      var pb = PERIODS.map(function (p) { return p.key; }).indexOf(b.period);
+      if (pa !== pb) return pa - pb;
+      return String(a.building || '').localeCompare(String(b.building || ''), 'zh-CN');
     });
+  }
+  // 巡视页楼栋筛选项：档案楼栋 + 当天任务里已有的楼栋（兼容历史/档案已删除的楼栋）
+  function patrolBuildings(dateStr) {
+    var seen = {}, out = [];
+    activeBuildings().forEach(function (b) { seen[b] = 1; out.push(b); });
+    (getState().patrols || []).forEach(function (p) {
+      if (dateStr && p.date !== dateStr) return;
+      var b = String(p.building || '').trim();
+      if (b && !seen[b]) { seen[b] = 1; out.push(b); }
+    });
+    return out;
   }
 
   // 填充默认工作内容/处理结果模板中的占位符
@@ -1380,7 +1438,9 @@
     var normalAction = fillPatrolText(cfg.patrolNormalAction || PATROL_ACTION_DEFAULT, p, PATROL_ITEMS.length, task.date);
     var log = addLog({
       date: task.date, period: task.period, createdAt: periodStart(task.date, task.period),
-      room: rooms.length === 1 ? rooms[0] : '', fault: '服务类', logType: 'patrol', source: '巡检',
+      room: rooms.length === 1 ? rooms[0] : '',
+      building: task.building || (rooms.length ? buildingOf(rooms[0]) : ''),
+      fault: '服务类', logType: 'patrol', source: '巡检',
       summary: allPass ? normalSummary : (p.name + '巡检发现 ' + fails.length + ' 项异常' + abnormalExtra),
       desc: p.patrol,
       detail: PATROL_ITEMS.map(function (it) {
@@ -1410,14 +1470,15 @@
     // 兼容旧字段 repairNo（存第一个，避免历史代码读不到）
     task.repairNo = task.repairNos[0] || '';
     save();
-    audit('巡视', opts.auto ? '巡视超时自动完成' : '巡视打卡', task.date + ' ' + p.name,
+    audit('巡视', opts.auto ? '巡视超时自动完成' : '巡视打卡', task.date + ' ' + task.name,
       allPass ? '全部检查项正常' : ('发现异常 ' + fails.length + ' 项：' + fails.map(function (f) { return f.name; }).join('、') +
         (rooms.length ? '；相关教室 ' + rooms.join('、') : '')));
     return { task: task, log: log, repairNos: task.repairNos, repairNo: task.repairNo };
   }
 
-  function patrolSummary(dateStr) {
+  function patrolSummary(dateStr, building) {
     var list = patrolsOf(dateStr);
+    if (building) list = list.filter(function (p) { return p.building === building; });
     var done = list.filter(function (p) { return p.status === 'done'; }).length;
     var abnormal = list.filter(function (p) {
       return Object.keys(p.results || {}).some(function (k) { return p.results[k] === 'fail'; });
@@ -3927,6 +3988,7 @@
   global.Store = {
     KEY: KEY, VERSION: VERSION, STATUS: STATUS, URGENCY: URGENCY, CALLBACK: CALLBACK,
     PERIODS: PERIODS, PATROL_ITEMS: PATROL_ITEMS, LOG_TYPES: LOG_TYPES,
+    activeBuildings: activeBuildings, patrolBuildings: patrolBuildings,
     updateLogTypes: updateLogTypes, updateCategories: updateCategories,
     categories: function () { return JSON.parse(JSON.stringify((state && state.settings && state.settings.categories) || CATEGORY_DEFAULTS)); },
     categoryById: categoryById, matchCategory: matchCategory,

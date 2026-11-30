@@ -196,7 +196,7 @@ def main():
         seeded = page.evaluate('Store.getState().tickets.length')
         check('演示日志已生成', seeded >= 40, seeded)
         patrol_total = page.evaluate('Store.getState().patrols.length')
-        check('巡视任务自动生成（7 天 x 3 时段）', patrol_total >= 21, patrol_total)
+        check('巡视任务自动生成（7 天 x 时段 × 楼栋）', patrol_total >= 21, patrol_total)
         page.screenshot(path=os.path.join(SHOTS, '01-dashboard.png'), full_page=True)
 
         # ---------- 2. 来电登记 → 报修日志 ----------
@@ -260,7 +260,15 @@ def main():
         page.select_option('#e-room', '2113')
         page.fill('#e-summary', '记一条主动维护：课前检查投影信号与话筒电量')
         page.fill('#e-action', '检查完毕，设备状态正常，已更换无线麦电池')
-        page.fill('#e-parts', '5 号电池 2 节')
+        # 配件已改为结构化编辑器（#e-parts 为兼容用隐藏字段），按真实界面添加
+        page.evaluate("PartsEditor.add('dl-parts-entry')")
+        page.evaluate("""(function(){
+          var row=document.querySelector('#dl-parts-entry .pe-row:last-child');
+          if(!row) return;
+          row.querySelector('.pe-name').value='5号电池';
+          row.querySelector('.pe-qty').value='2';
+          row.querySelector('.pe-unit').value='节';
+        })()""")
         page.click('button:has-text("提交日志")')
         page.wait_for_timeout(600)
         check('提交后回到每日日志', page.locator('.sheet-head').is_visible())
@@ -276,7 +284,10 @@ def main():
         page.wait_for_timeout(500)
         check('巡视统计 4 卡', page.locator('.pstat').count() == 4, page.locator('.pstat').count())
         check('巡视计划 3 时段', page.locator('.plan-card').count() == 3, page.locator('.plan-card').count())
-        check('今日巡视任务 3 行', page.locator('.patrol-table tbody tr').count() == 3, page.locator('.patrol-table tbody tr').count())
+        expected_tasks = page.evaluate('Store.PERIODS.length * Store.activeBuildings().length')
+        actual_tasks = page.locator('.patrol-table tbody tr').count()
+        check('今日巡视任务按时段 × 楼栋生成', actual_tasks == expected_tasks,
+              '%s / %s' % (actual_tasks, expected_tasks))
         page.locator('.patrol-table button:has-text("打卡")').first.click()
         page.wait_for_timeout(400)
         check('打卡弹窗含 6 项检查', page.locator('.check-row').count() == 6, page.locator('.check-row').count())

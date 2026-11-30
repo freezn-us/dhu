@@ -409,8 +409,9 @@
         '<input id="pp-name-' + p.key + '" class="inp sm" style="width:100%;margin-bottom:8px" value="' + S.esc(p.name) + '">' +
         '<div class="hint" style="margin:0 0 2px">时间段（如 7:30-11:30）</div>' +
         '<input id="pp-time-' + p.key + '" class="inp sm" style="width:100%;margin-bottom:8px" value="' + S.esc(p.time) + '">' +
-        '<div class="hint" style="margin:0 0 2px">巡视范围</div>' +
+        '<div class="hint" style="margin:0 0 2px">范围说明（历史/无楼栋任务）</div>' +
         '<input id="pp-plan-' + p.key + '" class="inp sm" style="width:100%;margin-bottom:8px" value="' + S.esc(p.plan) + '">' +
+        '<div class="hint" style="margin:0 0 8px">实际巡视范围按「教室/设备档案」中启用教室的楼栋（' + S.esc(S.activeBuildings().join('、') || '暂无') + '）按时段自动生成；此处文字仅用于无楼栋的历史任务</div>' +
         '<div class="hint" style="margin:0 0 2px">计划说明（巡检日志的默认描述）</div>' +
         '<textarea id="pp-patrol-' + p.key + '" class="inp" style="width:100%;height:62px;resize:vertical">' + S.esc(p.patrol) + '</textarea>' +
       '</div>';

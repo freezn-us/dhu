@@ -405,6 +405,10 @@ def init_db():
               'abnormal TEXT, log_no TEXT, repair_no TEXT, '
               'fail_count INTEGER, total_count INTEGER, results_json TEXT, '
               'updated_at TEXT)')
+    # 升级：巡视 mart 增加楼栋字段（历史行留空，不影响原有报表）
+    pcols = [r[1] for r in c.execute('PRAGMA table_info(patrols_mart)').fetchall()]
+    if 'building' not in pcols:
+        c.execute('ALTER TABLE patrols_mart ADD COLUMN building TEXT NOT NULL DEFAULT ""')
     c.execute('CREATE TABLE IF NOT EXISTS devices_mart ('
               'id TEXT PRIMARY KEY, '
               'name TEXT, category TEXT, brand TEXT, sn TEXT, '
@@ -470,6 +474,7 @@ def init_db():
         'CREATE INDEX IF NOT EXISTS idx_tm_stage ON tickets_mart(stage)',
         'CREATE INDEX IF NOT EXISTS idx_pm_date ON patrols_mart(date)',
         'CREATE INDEX IF NOT EXISTS idx_pm_status ON patrols_mart(status)',
+        'CREATE INDEX IF NOT EXISTS idx_pm_building ON patrols_mart(building)',
         'CREATE INDEX IF NOT EXISTS idx_dm_room ON devices_mart(room)',
         'CREATE INDEX IF NOT EXISTS idx_dm_category ON devices_mart(category)',
         'CREATE INDEX IF NOT EXISTS idx_dm_status ON devices_mart(status)',
@@ -504,7 +509,7 @@ TICKETS_MART_COLS = (
     'assignee', 'assigned_at', 'accepted_at', 'arrived_at', 'resolved_at', 'closed_at',
     'duration_min', 'solved', 'satisfaction', 'parts', 'helpers', 'remark', 'updated_at')
 PATROLS_MART_COLS = (
-    'id', 'date', 'period', 'name', 'plan', 'assignee', 'status', 'at', 'by', 'remark',
+    'id', 'date', 'period', 'name', 'plan', 'building', 'assignee', 'status', 'at', 'by', 'remark',
     'abnormal', 'log_no', 'repair_no', 'fail_count', 'total_count', 'results_json', 'updated_at')
 DEVICES_MART_COLS = (
     'id', 'name', 'category', 'brand', 'sn', 'room', 'building', 'bought_at', 'warranty_to',
@@ -659,6 +664,7 @@ def mart_sync(conn, state_obj):
             fc, tc = _count_results(p.get('results'))
             rows.append((
                 p.get('id', ''), p.get('date', ''), p.get('period', ''), p.get('name', ''), p.get('plan', ''),
+                p.get('building', ''),
                 p.get('assignee', ''), p.get('status', ''), p.get('at', ''), p.get('by', ''), p.get('remark', ''),
                 p.get('abnormal', ''), p.get('logNo', ''), p.get('repairNo', ''),
                 fc, tc, json.dumps(p.get('results') or {}, ensure_ascii=False),
@@ -3411,12 +3417,15 @@ def report_patrol(_user):
     """巡视统计：完成率、异常 TOP、参与人、异常 vs 工单关联。"""
     from_date = str(request.args.get('from') or '').strip()
     to_date = str(request.args.get('to') or '').strip()
+    building = str(request.args.get('building') or '').strip()
 
     where, params = [], []
     if from_date:
         where.append('date >= ?'); params.append(from_date)
     if to_date:
         where.append('date <= ?'); params.append(to_date)
+    if building:
+        where.append('building = ?'); params.append(building)
     clause = (' WHERE ' + ' AND '.join(where)) if where else ' WHERE 1=1'
 
     conn = get_db()
