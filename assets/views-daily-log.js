@@ -7,6 +7,11 @@
 (function () {
   'use strict';
   var S = window.Store, U = window.UI;
+  // 楼栋取值口径：优先日志自身 building，缺失时按教室编号反推，均无则空
+  function bldOf(t) {
+    if (!t) return '';
+    return String(t.building || (t.room ? S.buildingOf(t.room) : '') || '').trim();
+  }
 
   // 快捷短语库（真实高频处置话术）
   var QK = [
@@ -225,7 +230,7 @@
           patrol.list.map(function (p) {
             var pi = S.periodInfo(p.period);
             var ok = p.status === 'done';
-            return '<div class="chk ' + (ok ? 'ok' : 'no') + '"><i class="dot"></i><b>' + pi.name + '巡检</b><span>' + pi.time + ' · ' + (ok ? '已确认' : '待打卡') + '</span></div>';
+            return '<div class="chk ' + (ok ? 'ok' : 'no') + '"><i class="dot"></i><b>' + pi.name + '巡检' + (p.building ? ' · ' + S.esc(p.building) : '') + '</b><span>' + pi.time + ' · ' + (ok ? '已确认' : '待打卡') + '</span></div>';
           }).join('') +
         '</div>' +
         '<div class="side-card"><h3>' + U.icon('room', 14) + '高发教室 TOP5</h3>' +
@@ -254,13 +259,14 @@
       '<span class="cnt">' + rows.length + ' 条 · 故障 ' + faultN + ' 项</span>' +
       '<div class="acts"><button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.add(\'' + p.key + '\')">' + U.icon('plus', 12) + '新增</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.batch(\'' + p.key + '\')">' + U.icon('list', 12) + '批量</button></div></div>' +
-      '<table class="log"><thead><tr><th style="width:34px">序号</th><th style="width:88px">教室编号</th><th style="width:84px">阶段</th><th>工作内容</th><th style="width:110px">故障类型</th><th style="width:150px">处理结果</th><th style="width:110px">责任人</th><th style="width:120px">备注</th><th style="width:58px"></th></tr></thead><tbody>';
+      '<table class="log"><thead><tr><th style="width:34px">序号</th><th style="width:88px">楼栋</th><th style="width:88px">教室编号</th><th style="width:84px">阶段</th><th>工作内容</th><th style="width:110px">故障类型</th><th style="width:150px">处理结果</th><th style="width:110px">责任人</th><th style="width:120px">备注</th><th style="width:58px"></th></tr></thead><tbody>';
 
     if (!rows.length) {
-      html += '<tr class="empty-row"><td colspan="9">暂无记录，点击右上角「新增」开始填报</td></tr>';
+      html += '<tr class="empty-row"><td colspan="10">暂无记录，点击右上角「新增」开始填报</td></tr>';
     } else {
       rows.forEach(function (t, i) {
         var isPat = S.isPatrolLog(t);
+        var bld = bldOf(t);
         var owners = (t.assignee || '') + (t.helpers ? '，' + t.helpers : '');
         var acts;
         if (isPat) {
@@ -274,6 +280,7 @@
         }
         html += '<tr' + (isPat ? ' class="patrol"' : '') + ' onclick="Views.dailyLog.detail(\'' + t.no + '\')">' +
           '<td class="seq">' + (i + 1) + '</td>' +
+          '<td class="bld-cell"' + (bld ? '' : ' style="color:var(--faint)"') + '>' + (bld ? S.esc(bld) : '—') + '</td>' +
           '<td class="room-cell' + (t.room ? '' : ' empty') + '">' + (t.room ? S.esc(t.room) : '—') + '</td>' +
           '<td class="stage-cell" style="font-size:12px;color:' + (t.stage ? '#5a6472' : '#c9cdd4') + '">' + S.esc(t.stage || '未标注') + '</td>' +
           '<td class="task-cell">' + S.esc(t.summary || t.desc) + '</td>' +
@@ -1144,7 +1151,7 @@
     var si = S.STATUS[t.slaStatus] || null;
     var pi = S.periodInfo(t.period);
     var patrol = S.isPatrolLog(t);
-    var bld = t.room ? (t.building || S.buildingOf(t.room)) : '';
+    var bld = bldOf(t);
 
     // 同日同故障同处理（便于批量核对）
     var resTx = t.action || t.detail || '';
@@ -1172,8 +1179,9 @@
       '<div class="drawer-sec"><h4>记录信息</h4><div class="kv2">' +
       '<span class="k">日期</span><span class="v">' + S.esc(t.date) + '（' + S.esc(pi.name) + ' ' + S.esc(pi.time) + '）</span>' +
       '<span class="k">阶段</span><span class="v" style="' + (t.stage ? '' : 'color:var(--faint)') + '">' + S.esc(t.stage || '未标注') + '</span>' +
+      '<span class="k">楼栋</span><span class="v">' + (bld ? S.esc(bld) : '<span style="color:var(--faint)">—</span>') + '</span>' +
       '<span class="k">教室编号</span><span class="v">' + (t.room
-        ? '<span class="mono" style="font-weight:700;color:#0b3d91">' + S.esc(t.room) + '</span>' + (bld ? ' · ' + S.esc(bld) : '')
+        ? '<span class="mono" style="font-weight:700;color:#0b3d91">' + S.esc(t.room) + '</span>'
         : '<span style="color:var(--faint);font-weight:400">未关联教室</span>') + '</span>' +
       '<span class="k">故障类型</span><span class="v">' + (patrol ? '<span class="ftag ft-ok">正常</span>' : ftagHtml(t.fault)) + '</span>' +
       '<span class="k">原责任人</span><span class="v">' + S.esc(t.assignee || '—') + '</span>' +

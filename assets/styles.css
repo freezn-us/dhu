@@ -792,7 +792,7 @@ tbody tr:last-child td{border-bottom:none}
 .dl-scope .head-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:13px}
 
 /* 日志表格 */
-.dl-scope table.log{width:100%;border-collapse:collapse;min-width:720px}
+.dl-scope table.log{width:100%;border-collapse:collapse;min-width:808px}
 .dl-scope table.log th{padding:8px 10px;font-size:11px;color:var(--faint);text-align:left;font-weight:500;border-bottom:1px solid var(--line);background:#fafbfc;white-space:nowrap}
 .dl-scope table.log td{padding:9px 10px;font-size:12px;vertical-align:middle;border-bottom:1px solid #f4f5f7}
 .dl-scope table.log td.room-cell{font-size:15px;font-weight:800;letter-spacing:.3px}
@@ -801,6 +801,7 @@ tbody tr:last-child td{border-bottom:none}
 .dl-scope table.log tr.patrol:hover{background:#fff7d6}
 .dl-scope table.log .empty-row td{text-align:center;color:#b9bec7;font-size:12px;padding:26px 10px}
 .dl-scope table.log .seq{color:var(--faint);font-size:11px}
+.dl-scope table.log td.bld-cell{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#5a6472;white-space:nowrap}
 .dl-scope .row-acts{white-space:nowrap}
 .dl-scope .row-acts .ico-btn{opacity:.45;transition:opacity .15s}
 .dl-scope table.log tr:hover .row-acts .ico-btn{opacity:1}
@@ -835,7 +836,7 @@ tbody tr:last-child td{border-bottom:none}
 .dl-scope .chk .dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
 .dl-scope .chk.ok .dot{background:var(--green)}
 .dl-scope .chk.no .dot{background:var(--orange)}
-.dl-scope .chk b{font-size:12.5px}
+.dl-scope .chk b{font-size:12.5px;white-space:nowrap}
 .dl-scope .chk span{margin-left:auto;font-size:10.5px;color:var(--faint)}
 .dl-scope .side .kv{flex-direction:row;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid #f7f8fa}
 .dl-scope .side .kv:last-child{border-bottom:none}

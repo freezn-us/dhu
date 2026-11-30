@@ -4,7 +4,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\run_regression.ps1 -WithUi
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\run_regression.ps1 -Full
 # All tests use temp databases and temp ports; they never touch data\dhu_ops.db.
-# -Full : 每日挂账确认 + 四需求 + B15 二次处理人下拉 + B16 统一分类 + B17 巡视楼栋 全量验收（7 基线 + 8 新增，含 6 个浏览器脚本）
+# -Full : 每日挂账确认 + 四需求 + B15 二次处理人下拉 + B16 统一分类 + B17 巡视楼栋 + B19 日志楼栋列 全量验收（7 基线 + 9 新增，含 7 个浏览器脚本）
 
 param(
     [switch]$WithUi,
@@ -43,7 +43,8 @@ if ($Full) {
         'tests\test_req5_handler.py',
         'tests\test_req5_handler_ui.py',
         'tests\test_req6_logtype_ui.py',
-        'tests\test_req7_patrol_building_ui.py'
+        'tests\test_req7_patrol_building_ui.py',
+        'tests\test_req8_building_ui.py'
     )
 }
 if ($WithUi) { $tests += 'tests\ui_selftest.py' }
