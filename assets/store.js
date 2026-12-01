@@ -1159,7 +1159,8 @@
     if (input.assignee) helpers = helpers.filter(function (x) { return x !== input.assignee; });
     helpers = helpers.join('，');
     var t = {
-      no: no, createdAt: created, caller: input.caller || '未登记', phone: input.phone || '',
+      no: no, createdAt: created, addedAt: input.addedAt || isoLocal(nowLocal()),
+      caller: input.caller || '未登记', phone: input.phone || '',
       room: input.room, building: building, device: input.device || '',
       devices: input.device || '', fault: input.fault, symptom: input.symptom || '', desc: input.desc, summary: input.desc, detail: '',
       urgency: normalizeUrgency(input.urgency), period: input.period || periodOf(created),
@@ -1196,7 +1197,10 @@
     var duration = input.durationMin == null ? 20 : Math.max(0, parseInt(input.durationMin, 10) || 0);
     var resolvedAt = input.resolvedAt || addMin(created, duration);
     var t = {
-      no: no, createdAt: created, caller: input.caller || (input.source === '巡检' ? '巡检记录' : '现场记录'),
+      no: no, createdAt: created,
+      // addedAt：真实添加到系统的时刻（区别于 createdAt 的时段起始时间）
+      addedAt: input.addedAt || isoLocal(nowLocal()),
+      caller: input.caller || (input.source === '巡检' ? '巡检记录' : '现场记录'),
       phone: input.phone || '', room: room, building: input.building || buildingOf(room),
       device: input.devices || input.device || '', devices: input.devices || input.device || '',
       fault: input.fault || '服务类', symptom: input.symptom || '', desc: input.desc || input.summary || '现场处理',
@@ -2361,10 +2365,10 @@
     return wb;
   }
 
-  var EXPORT_HEADERS = ['日志编号', '来电时间', '报修人', '联系电话', '教室', '楼栋', '设备', '故障类型', '故障现象', '紧急度', '状态', '来源', '工程师', '指派时间', '开始处理时间', '到场时间', '处理措施', '更换耗材', '是否解决', '处理完成时间', '回访结果', '满意度', '完结时间', '备注', '时段', '日志类型', '工作内容', '处理结果', '协办人', '阶段'];
+  var EXPORT_HEADERS = ['日志编号', '来电时间', '添加时间', '报修人', '联系电话', '教室', '楼栋', '设备', '故障类型', '故障现象', '紧急度', '状态', '来源', '工程师', '指派时间', '开始处理时间', '到场时间', '处理措施', '更换耗材', '是否解决', '处理完成时间', '回访结果', '满意度', '完结时间', '备注', '时段', '日志类型', '工作内容', '处理结果', '协办人', '阶段'];
   function ticketRow(t) {
     return [
-      t.no, t.createdAt ? fmtFull(t.createdAt) : '', t.caller, t.phone, t.room, t.building || buildingOf(t.room), t.device, t.fault, t.desc, t.urgency,
+      t.no, t.createdAt ? fmtFull(t.createdAt) : '', (t.addedAt || t.createdAt) ? fmtFull(t.addedAt || t.createdAt) : '', t.caller, t.phone, t.room, t.building || buildingOf(t.room), t.device, t.fault, t.desc, t.urgency,
       (STATUS[t.status] || {}).label || t.status, t.source, t.assignee,
       t.assignedAt ? fmtFull(t.assignedAt) : '', t.acceptedAt ? fmtFull(t.acceptedAt) : '', t.arrivedAt ? fmtFull(t.arrivedAt) : '',
       t.action, t.parts, t.solved === true ? '是' : t.solved === false ? '否' : '', t.resolvedAt ? fmtFull(t.resolvedAt) : '',

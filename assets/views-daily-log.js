@@ -109,13 +109,12 @@
     }, 80);
   }
 
-  // 普通用户仅可修改/删除当天的日志（不限填报人；巡检记录始终不可改）
+  // 权限：当天日志（含已修复/已结案）普通用户也可完整修改/删除；历史日期只读。
+  // 巡检记录始终不可改；不限填报人。已结案记录被编辑后仍保持原结果与流水，仅改当前行。
   function canModify(t) {
     if (!t || S.isPatrolLog(t)) return false;
-    // 已修复 / 已取消 / locked 一律锁定；管理员也只能走「更正」入口
-    if (t.locked || t.status === 'closed' || t.status === 'cancelled') return false;
-    if (S.isAdmin()) return true;
-    return (t.date || S.fmtDate(t.createdAt)) === S.fmtDate(S.nowLocal());
+    if (S.isAdmin()) return true;                       // 管理员：非巡检均可改删
+    return (t.date || S.fmtDate(t.createdAt)) === S.fmtDate(S.nowLocal()); // 普通用户：仅当天
   }
 
   // 待填报 / 待跟进 分页（每页 PD_SIZE 条，紧凑页码）
@@ -259,10 +258,10 @@
       '<span class="cnt">' + rows.length + ' 条 · 故障 ' + faultN + ' 项</span>' +
       '<div class="acts"><button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.add(\'' + p.key + '\')">' + U.icon('plus', 12) + '新增</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.batch(\'' + p.key + '\')">' + U.icon('list', 12) + '批量</button></div></div>' +
-      '<table class="log"><thead><tr><th style="width:34px">序号</th><th style="width:88px">楼栋</th><th style="width:88px">教室编号</th><th style="width:84px">阶段</th><th>工作内容</th><th style="width:110px">故障类型</th><th style="width:150px">处理结果</th><th style="width:110px">责任人</th><th style="width:120px">备注</th><th style="width:58px"></th></tr></thead><tbody>';
+      '<table class="log"><thead><tr><th style="width:34px">序号</th><th style="width:88px">楼栋</th><th style="width:96px">添加时间</th><th style="width:88px">教室编号</th><th style="width:84px">阶段</th><th>工作内容</th><th style="width:110px">故障类型</th><th style="width:150px">处理结果</th><th style="width:110px">责任人</th><th style="width:120px">备注</th><th style="width:58px"></th></tr></thead><tbody>';
 
     if (!rows.length) {
-      html += '<tr class="empty-row"><td colspan="10">暂无记录，点击右上角「新增」开始填报</td></tr>';
+      html += '<tr class="empty-row"><td colspan="11">暂无记录，点击右上角「新增」开始填报</td></tr>';
     } else {
       rows.forEach(function (t, i) {
         var isPat = S.isPatrolLog(t);
@@ -281,6 +280,7 @@
         html += '<tr' + (isPat ? ' class="patrol"' : '') + ' onclick="Views.dailyLog.detail(\'' + t.no + '\')">' +
           '<td class="seq">' + (i + 1) + '</td>' +
           '<td class="bld-cell"' + (bld ? '' : ' style="color:var(--faint)"') + '>' + (bld ? S.esc(bld) : '—') + '</td>' +
+          '<td class="added-cell">' + S.esc(S.fmtDT(t.addedAt || t.createdAt)) + '</td>' +
           '<td class="room-cell' + (t.room ? '' : ' empty') + '">' + (t.room ? S.esc(t.room) : '—') + '</td>' +
           '<td class="stage-cell" style="font-size:12px;color:' + (t.stage ? '#5a6472' : '#c9cdd4') + '">' + S.esc(t.stage || '未标注') + '</td>' +
           '<td class="task-cell">' + S.esc(t.summary || t.desc) + '</td>' +
@@ -585,7 +585,9 @@
           desc: d.desc, summary: d.desc.slice(0, 30), action: d.action, remark: d.remark,
           durationMin: d.durationMin, parts: d.parts, partsItems: d.partsItems,
           assignee: d.assignee, helpers: d.helpers,
-          result: d.result, solved: d.solved, status: d.status
+          result: d.result, solved: d.solved, status: d.status,
+          locked: d.status === 'closed',
+          currentResult: d.result
         });
         ticketNo = editNo;
         U.toast('已保存修改', 'ok');
@@ -689,7 +691,7 @@
     var t = S.findTicket(no);
     if (!t) { U.toast('记录不存在', 'warn'); return; }
     if (S.isPatrolLog(t)) { U.toast('巡检打卡记录请前往「巡视管理」查看', 'warn'); return; }
-    if (!canModify(t)) { U.toast('普通用户仅可修改当天日志', 'warn'); return; }
+    if (!canModify(t)) { U.toast('仅可修改当天日志，历史日期只读', 'warn'); return; }
     openAdd(null, {
       editNo: no,
       period: t.period,
@@ -711,7 +713,7 @@
     var t = S.findTicket(no);
     if (!t) return;
     if (S.isPatrolLog(t)) { U.toast('巡检记录不可删除', 'warn'); return; }
-    if (!canModify(t)) { U.toast('普通用户仅可删除当天日志', 'warn'); return; }
+    if (!canModify(t)) { U.toast('仅可删除当天日志，历史日期只读', 'warn'); return; }
     U.confirm('删除该记录', '删除后不可恢复，确认删除 ' + no + '（' + S.esc(t.summary || t.desc) + '）吗？', function () {
       S.removeTicket(no);
       U.toast('已删除', 'ok');
@@ -951,7 +953,10 @@
         if (d.status === 'follow') { t.followUpDate = d.handling.followUpDate; t.followUpPlan = d.handling.followUpPlan; }
         if (d.status === 'closed') t.closedAt = d.handling.at;
       }
-      U.toast(result === 'fixed' ? '已修复，记录已锁定' : '已追加本次处置流水', 'ok');
+      var seqTxt = (t && t.handlingSeq) ? ('第 ' + t.handlingSeq + ' 次') : '本次';
+      U.toast(result === 'fixed'
+        ? '已修复，记录已锁定（' + seqTxt + '处置已记入流水，原记录内容不变）'
+        : '已追加' + seqTxt + '处置流水，原记录内容不变', 'ok');
       UI.closeDrawer();
       refresh();
       loadCarry();
@@ -1222,6 +1227,7 @@
         (same.length > 8 ? '<div style="font-size:11px;color:var(--faint);padding:4px 2px">…等共 ' + same.length + ' 条，可用「批量录入」一次填报</div>' : '') +
         '</div></div>' : '') +
       '<div class="drawer-sec"><h4>时间与人员</h4><div class="drawer-grid">' +
+      '<span class="k">添加时间</span><span>' + S.esc(S.fmtFull(t.addedAt || t.createdAt)) + '</span>' +
       '<span class="k">登记时间</span><span>' + S.fmtFull(t.createdAt) + '</span>' +
       '<span class="k">处理时长</span><span>' + (t.durationMin != null ? t.durationMin + ' 分钟' : '—') + '</span>' +
       '<span class="k">当前状态</span><span class="tag ' + st.cls + '">' + (st.label || t.status) + '</span>' +

@@ -44,7 +44,9 @@ if ($Full) {
         'tests\test_req5_handler_ui.py',
         'tests\test_req6_logtype_ui.py',
         'tests\test_req7_patrol_building_ui.py',
-        'tests\test_req8_building_ui.py'
+        'tests\test_req8_building_ui.py',
+        'tests\test_req9_fourfixes.py',
+        'tests\test_req9_fourfixes_ui.py'
     )
 }
 if ($WithUi) { $tests += 'tests\ui_selftest.py' }

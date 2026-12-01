@@ -4,7 +4,7 @@
 隔离临时库 + 临时端口 + Playwright。验证：
   三个时段表格均在序号后新增楼栋列；楼栋优先取日志 building，缺失时按教室编号反推；
   详情抽屉新增独立楼栋行且教室编号不再重复；三时段巡检确认平铺显示楼栋；
-  空时段 colspan 同步为 10；导出工作簿仍含楼栋列（无退化）。
+  空时段 colspan 同步为 11；导出工作簿仍含楼栋列（无退化）。
 
 运行：python tests/test_req8_building_ui.py
 """
@@ -135,12 +135,12 @@ try:
         heads = pg.locator('.dl-scope .period table.log thead').all_inner_texts()
         check('TC-101 三个时段表格均存在', len(heads) == 3, len(heads))
         ths = pg.locator('.dl-scope .period table.log thead tr').first.locator('th').all_inner_texts()
-        check('TC-101 楼栋列在序号之后', len(ths) == 10 and ths[0] == '序号' and ths[1] == '楼栋', ths)
+        check('TC-101 楼栋列在序号之后', len(ths) == 11 and ths[0] == '序号' and ths[1] == '楼栋' and ths[2] == '添加时间', ths)
 
         cells = pg.evaluate("""(function(){
           return Array.from(document.querySelectorAll('.dl-scope .period table.log tbody tr:not(.empty-row)')).map(function(tr){
             return {seq:tr.children[0].textContent.trim(), bld:tr.children[1].textContent.trim(),
-                    room:tr.children[2].textContent.trim()};
+                    room:tr.children[3].textContent.trim()};
           });
         })()""")
         check('TC-102 表格显示 2 条记录', len(cells) == 2, cells)
@@ -148,7 +148,7 @@ try:
         check('TC-103 缺失 building 时按教室反推', any(c['bld'] == '一教' and c['room'] == '1101' for c in cells), cells)
 
         colspans = pg.evaluate("""Array.from(document.querySelectorAll('.dl-scope .period table.log .empty-row td')).map(function(e){return e.getAttribute('colspan')})""")
-        check('TC-104 空时段 colspan 为 10', colspans and all(x == '10' for x in colspans), colspans)
+        check('TC-104 空时段 colspan 为 11', colspans and all(x == '11' for x in colspans), colspans)
 
         # ---------- 详情抽屉 ----------
         pg.evaluate("Views.dailyLog.detail('LD-AM-1')")

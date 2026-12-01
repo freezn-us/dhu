@@ -1364,7 +1364,6 @@ def _schedule_upload_entries(files):
 
 @app.route('/api/schedule/preview', methods=['POST'])
 @require_auth
-@require_perm('settings')
 def api_schedule_preview(user):
     files = request.files.getlist('files')
     if not files:
@@ -1403,7 +1402,6 @@ def api_schedule_preview(user):
 
 @app.route('/api/schedule/import', methods=['POST'])
 @require_auth
-@require_perm('settings')
 def api_schedule_import(user):
     files = request.files.getlist('files')
     if not files:
@@ -1599,7 +1597,6 @@ def api_schedule_day(user):
 
 @app.route('/api/schedule/day', methods=['DELETE'])
 @require_auth
-@require_perm('settings')
 def api_schedule_day_delete(user):
     d = _schedule_date(request.args.get('date'))
     if not d:
@@ -1816,6 +1813,13 @@ def put_state(user):
             raise ValueError('bad shape')
     except (ValueError, TypeError):
         return jsonify({'error': '状态数据格式不正确'}), 400
+    # 幂等保护：任何写入路径都不允许出现重复日志编号。
+    # 防止「编辑误走新增」产生两条同号记录（同号在列表中会表现为一条被覆盖/一条凭空多出）。
+    nos = [str(t.get('no') or '') for t in obj.get('tickets', []) if isinstance(t, dict)]
+    dup = [n for n in set(nos) if n and nos.count(n) > 1]
+    if dup:
+        return jsonify({'error': '存在重复的日志编号（%s），已拒绝写入，请刷新后重试' %
+                        '、'.join(sorted(dup)[:5]), 'duplicateNos': sorted(dup)}), 409
     # 需求④：配件明细在写库前统一校验 / 规范化（与 state 同一事务）
     parts_err = _validate_state_parts(obj)
     if parts_err:

@@ -52,6 +52,8 @@
 
   function canView(route) {
     if (!licenseAllows(route)) return false;
+    // 排课查询对所有登录用户开放（上传/删除权限已随需求放开）
+    if (route === 'schedule') return true;
     // 系统管理与一次性导入工具仅管理员可见；导入工具不加入 NAV
     if (route === 'audit' || route === 'user-manage' || route === 'ops-import') return Store.isAdmin();
     var perm = ROUTE_PERM[route];

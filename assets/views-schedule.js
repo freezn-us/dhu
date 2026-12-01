@@ -10,7 +10,8 @@
 
   function pad(n) { return n < 10 ? '0' + n : '' + n; }
   function ymd(y, m, d) { return y + '-' + pad(m) + '-' + pad(d); }
-  function canUpload() { return S.isAdmin() || S.hasPermission('settings'); }
+  // 所有登录用户均可上传/删除课表（权限已在服务端放开，仅保留登录校验）
+  function canUpload() { return true; }
   function isToday(key) { return key === S.dateKey(S.nowLocal()); }
   function daysInMonth(y, m) { return new Date(y, m, 0).getDate(); }
   function parseKey(k) { var p = (k || '').split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }

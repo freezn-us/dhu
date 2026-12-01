@@ -802,6 +802,7 @@ tbody tr:last-child td{border-bottom:none}
 .dl-scope table.log .empty-row td{text-align:center;color:#b9bec7;font-size:12px;padding:26px 10px}
 .dl-scope table.log .seq{color:var(--faint);font-size:11px}
 .dl-scope table.log td.bld-cell{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#5a6472;white-space:nowrap}
+.dl-scope table.log td.added-cell{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#8f959e;white-space:nowrap}
 .dl-scope .row-acts{white-space:nowrap}
 .dl-scope .row-acts .ico-btn{opacity:.45;transition:opacity .15s}
 .dl-scope table.log tr:hover .row-acts .ico-btn{opacity:1}
