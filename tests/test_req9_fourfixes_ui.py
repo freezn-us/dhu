@@ -170,8 +170,8 @@ try:
         # ---------- 需求①：当天已结案可编辑/删除 ----------
         go('daily-log')
         # 页面默认日期今天，统计编辑/删除按钮数量
-        edit_cnt = pg.locator('button[title="编辑"]').count()
-        del_cnt = pg.locator('button[title="删除"]').count()
+        edit_cnt = pg.locator('button.act-edit').count()
+        del_cnt = pg.locator('button.ico-btn.danger').count()
         check('普通用户当天已结案日志可见编辑按钮', edit_cnt >= 1, 'edit_cnt=%s' % edit_cnt)
         check('普通用户当天已结案日志可见删除按钮', del_cnt >= 1, 'del_cnt=%s' % del_cnt)
 
@@ -195,7 +195,7 @@ try:
 
         # ---------- Bug②：编辑当天已结案日志改配件 → 不新增 ----------
         before = len(api('/api/state', token=lisi)['tickets'])
-        t001_row.locator('button[title="编辑"]').first.click()
+        t001_row.locator('button.act-edit').first.click()
         pg.wait_for_timeout(400)
         # 配件组件在编辑弹窗里
         has_pe = pg.locator('#dl-parts-add').count() > 0
@@ -227,7 +227,7 @@ try:
         # ---------- 历史日期只读 ----------
         pg.evaluate('Views.dailyLog.setDate(%s)' % json.dumps(D(3)))
         pg.wait_for_timeout(600)
-        hist_edit = pg.locator('button[title="编辑"]').count()
+        hist_edit = pg.locator('button.act-edit').count()
         check('普通用户历史日期日志无编辑按钮', hist_edit == 0, 'hist_edit=%s' % hist_edit)
 
         # ---------- 需求③：普通用户可见上传课表按钮 ----------

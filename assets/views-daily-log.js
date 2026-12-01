@@ -271,9 +271,9 @@
         if (isPat) {
           acts = '<button class="ico-btn ok" title="巡检已确认" onclick="event.stopPropagation();Views.dailyLog.patrolDone()">' + U.icon('check', 13) + '</button>';
         } else {
-          acts = '<button class="ico-btn" title="复制为新行" onclick="event.stopPropagation();Views.dailyLog.dup(\'' + t.no + '\')">' + U.icon('copy', 13) + '</button>';
+          acts = '<button class="ico-btn act-copy" title="复制为新行（会新增一条，不改原记录）" onclick="event.stopPropagation();Views.dailyLog.dup(\'' + t.no + '\')">' + U.icon('copy', 13) + '</button>';
           if (canModify(t)) {
-            acts += '<button class="ico-btn" title="编辑" onclick="event.stopPropagation();Views.dailyLog.edit(\'' + t.no + '\')">' + U.icon('edit', 13) + '</button>' +
+            acts += '<button class="ico-btn act-edit" title="编辑本行" onclick="event.stopPropagation();Views.dailyLog.edit(\'' + t.no + '\')">' + U.icon('edit', 13) + '</button>' +
                     '<button class="ico-btn danger" title="删除" onclick="event.stopPropagation();Views.dailyLog.del(\'' + t.no + '\')">' + U.icon('trash', 13) + '</button>';
           }
         }
@@ -317,6 +317,7 @@
     preset = preset || {};
     editNo = preset.editNo || null;
     pendingNo = pendNo || null;
+    var copyFrom = preset._copyFrom || null;
     var periodKey = period || preset.period || S.periodOf(S.nowLocal());
     var duty = dutyOf(curDate);
     var me = meName();
@@ -327,6 +328,9 @@
       (editNo && S.findTicket(editNo) ? (S.findTicket(editNo).partsItems || []) : []);
 
     var body = '<div class="dl-scope">' +
+      (copyFrom ? '<div class="alert info" style="border-left-color:#ff7d00;background:#fff7e8;margin-bottom:10px">' +
+        '<b>这是「复制为新行」</b>：保存后会 <b>新增一条</b>记录（<span class="mono">' + S.esc(copyFrom) + '</span> 的副本），' +
+        '<b>原记录不会被修改</b>。若想改原记录，请关闭本窗口，点行尾的「编辑」（铅笔图标）。</div>' : '') +
       '<div class="grid2">' +
         '<div class="fr"><label>时段 <b>*</b></label><select class="inp" id="f-period" onchange="Views.dailyLog.syncSub()">' +
           S.PERIODS.map(function (p) { return '<option value="' + p.key + '"' + (p.key === periodKey ? ' selected' : '') + '>' + p.name + '（' + p.time + '）</option>'; }).join('') + '</select></div>' +
@@ -369,7 +373,9 @@
       (editNo ? '' : '<button class="btn btn-ghost" id="btn-save-add" onclick="Views.dailyLog.saveAdd(true)">' + U.icon('list', 13) + '保存并继续新增</button>') +
       '<button class="btn btn-primary" onclick="Views.dailyLog.saveAdd(false)">' + U.icon('check', 13) + '保存</button>';
     var pi = S.periodInfo(periodKey);
-    U.modal('<span class="m-ico">' + U.icon('edit', 18) + '</span>' + (editNo ? '编辑记录' : '新增记录') + '<span class="modal-sub" id="addSub">' + pi.name + ' ' + pi.time + '</span>', body, foot, { wide: true });
+    U.modal('<span class="m-ico">' + U.icon('edit', 18) + '</span>' +
+      (editNo ? '编辑记录' : (copyFrom ? '新增记录（复制自 ' + S.esc(copyFrom) + '）' : '新增记录')) +
+      '<span class="modal-sub" id="addSub">' + pi.name + ' ' + pi.time + '</span>', body, foot, { wide: true });
     fillSymptoms(preset.symptom || '');
     filterQk();
     checkRoom();
@@ -675,6 +681,8 @@
       period: t.period,
       stage: t.stage || '',
       durationMin: t.durationMin,
+      // 复制必须带上教室，否则新行会变成「其他」楼栋、看板上与原记录无法对应
+      room: t.room || '',
       task: t.summary || t.desc,
       fault: t.fault,
       symptom: t.symptom || '',
@@ -682,9 +690,10 @@
       note: t.remark,
       _assignee: t.assignee || '',
       _helpers: t.helpers ? t.helpers.split(/[，,\s]+/) : null,
-      _result: t.result === 'follow' || t.result === 'unfixed' ? t.result : 'fixed'
+      _result: t.result === 'follow' || t.result === 'unfixed' ? t.result : 'fixed',
+      _copyFrom: no
     });
-    U.toast('已复制为新行，请修改后保存', 'ok');
+    U.toast('已复制为新行（保存后会新增一条，不会改动原记录）', 'ok');
   }
 
   function edit(no) {
@@ -1197,6 +1206,24 @@
       '<div class="drawer-sec"><h4>工作内容（故障现象）</h4><div class="box">' + S.esc(t.summary || t.desc || '—') + '</div></div>' +
       (t.detail ? '<div class="drawer-sec"><h4>处理过程</h4><div class="box">' + S.esc(t.detail) + '</div></div>' : '') +
       (t.action ? '<div class="drawer-sec"><h4>处理结果（当前）</h4><div class="box ok">' + S.esc(t.action) + '</div></div>' : '') +
+      // 本行登记的配件：主档 partsItems 优先，兼容老数据仅有 parts 文本
+      (function () {
+        var items = Array.isArray(t.partsItems) ? t.partsItems : [];
+        var legacy = (t.parts || '').trim();
+        if (!items.length && !legacy) return '';
+        var inner;
+        if (items.length) {
+          inner = '<div class="parts-view">' + items.map(function (p) {
+            var qty = (p.qty == null || p.qty === '') ? '' : ('×' + p.qty + (p.unit || ''));
+            return '<div class="pv-row"><span class="pv-n">' + S.esc(p.name || '—') + '</span>' +
+              '<span class="pv-q">' + S.esc(qty) + '</span></div>';
+          }).join('') + '</div>';
+        } else {
+          inner = '<div class="box">' + S.esc(legacy) + '</div>';
+        }
+        return '<div class="drawer-sec"><h4>更换配件 / 耗材' +
+          (items.length ? '（' + items.length + ' 项）' : '') + '</h4>' + inner + '</div>';
+      })() +
       (function () {
         var hist = t.handlingRecords || [];
         if (!hist.length) return '';
