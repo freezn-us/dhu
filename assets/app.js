@@ -335,7 +335,7 @@
       errEl.textContent = '';
       var o = oldEl.value, n = newEl.value, c = cfmEl.value;
       if (!o) { errEl.textContent = '请输入当前密码'; return; }
-      if (n.length < 10) { errEl.textContent = '新密码至少 10 位'; return; }
+      if (n.length < 6) { errEl.textContent = '新密码至少 6 位'; return; }
       if (n !== c) { errEl.textContent = '两次输入的新密码不一致'; return; }
       if (n === o) { errEl.textContent = '新密码不能与原密码相同'; return; }
       btn.disabled = true;

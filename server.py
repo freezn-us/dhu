@@ -220,7 +220,7 @@ def get_db():
 
 # ---------- 初始口令与密码策略 ----------
 INITIAL_PWD_FILENAME = '初始管理员密码.txt'
-PWD_MIN_LEN = 10
+PWD_MIN_LEN = 6
 PWD_MAX_LEN = 64
 
 
@@ -800,6 +800,32 @@ def require_perm(*keys):
     return deco
 
 
+def _kb_append_only(old_kb, new_kb):
+    """判断 kb 域是否只做了「追加文章」这一种改动。
+
+    用于放行有日志权限的工程师在录日志时顺手沉淀经验（结案沉淀），
+    同时保证他们无法改写、删除、重排别人已有的知识库文章。
+    条件：articles 以外的键完全一致；原有文章按 id 逐一比对内容不变；articles 数量增加。
+    """
+    o = old_kb if isinstance(old_kb, dict) else {}
+    n = new_kb if isinstance(new_kb, dict) else {}
+    for k in set(o.keys()) | set(n.keys()):
+        if k == 'articles':
+            continue
+        if o.get(k) != n.get(k):
+            return False
+    oa = [a for a in (o.get('articles') or []) if isinstance(a, dict)]
+    na = [a for a in (n.get('articles') or []) if isinstance(a, dict)]
+    if len(na) <= len(oa):
+        return False
+    omap = {a.get('id'): a for a in oa}
+    nmap = {a.get('id'): a for a in na}
+    for aid, art in omap.items():
+        if nmap.get(aid) != art:
+            return False
+    return True
+
+
 def denied_state_fields(user, old, new, has_old=True):
     """返回用户无权修改的顶层域中文名列表；管理员与首次写入恒为空。"""
     if not has_old or is_admin_user(user):
@@ -808,6 +834,9 @@ def denied_state_fields(user, old, new, has_old=True):
     denied = []
     for field, needed in STATE_FIELD_PERMS.items():
         if old.get(field) == new.get(field):
+            continue
+        # 结案沉淀：有日志写入权限的工程师，允许「只追加」知识库文章（不可改 / 删已有文章）
+        if field == 'kb' and 'daily-log' in perms and _kb_append_only(old.get('kb'), new.get('kb')):
             continue
         if not perms.intersection(needed):
             denied.append(STATE_FIELD_LABELS.get(field, field))

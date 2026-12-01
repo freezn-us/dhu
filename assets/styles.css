@@ -817,6 +817,12 @@ tbody tr:last-child td{border-bottom:none}
 .parts-view{display:flex;flex-wrap:wrap;gap:6px}
 .parts-view .pv-row{display:inline-flex;align-items:center;gap:8px;background:#f2f6ff;border:1px solid #d6e4ff;border-radius:6px;padding:4px 10px;font-size:12.5px;color:#1b3a67}
 .parts-view .pv-q{color:var(--blue);font-weight:700;font-family:ui-monospace,Consolas,monospace}
+/* 结案沉淀复选框（默认不勾；已沉淀记录置灰） */
+.dl-scope .kb-check{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid var(--line-2);border-radius:6px;background:#fafcff;cursor:pointer;font-size:13px;line-height:1.5;transition:background .15s,border-color .15s}
+.dl-scope .kb-check:hover{border-color:#adc6ff;background:var(--blue-light)}
+.dl-scope .kb-check input{margin-top:2px;width:15px;height:15px;accent-color:var(--blue);cursor:pointer;flex:none}
+.dl-scope .kb-check.on{background:#f6ffed;border-color:#b7eb8f;cursor:default}
+.dl-scope .kb-check.on:hover{background:#f6ffed;border-color:#b7eb8f}
 
 /* 故障标签固定配色 */
 .dl-scope .ftag.ft-zk{background:#fff1f0;color:#f5222d}

@@ -185,11 +185,7 @@ try:
         pg.locator('#modal-foot button:has-text("保存")').last.click()
         pg.wait_for_timeout(1800)
 
-        # 结案后可能弹「沉淀知识库」，关掉
-        if pg.locator('.modal').count():
-            cancel = pg.locator('.modal button:has-text("取消"),.modal button:has-text("稍后")')
-            if cancel.count():
-                cancel.last.click(); pg.wait_for_timeout(300)
+        # beta.3 起保存后不再自动弹「结案沉淀」，无需处理弹窗
 
         after_state = api('/api/state', token=lisi)
         after = len(after_state['tickets'])

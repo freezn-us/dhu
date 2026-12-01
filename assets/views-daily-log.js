@@ -355,9 +355,20 @@
       '<div class="fr"><label>处理结果 <b>*</b></label><textarea class="inp" id="f-result" rows="3" placeholder="如：手动开机 / 更换电池正常；可换行分条记录">' + S.esc(preset.result || '') + '</textarea></div>' +
       '<div class="fr"><label>处理状态</label><div class="owner-pick" id="f-state">' +
         RESULTS.map(function (r) {
-          return '<button type="button" class="op' + (resultVal === r.key ? ' on' : '') + '" data-result="' + r.key + '" onclick="this.parentNode.querySelectorAll(\'.op\').forEach(function(x){x.classList.remove(\'on\')});this.classList.add(\'on\')">' + r.label + '</button>';
+          return '<button type="button" class="op' + (resultVal === r.key ? ' on' : '') + '" data-result="' + r.key + '" onclick="this.parentNode.querySelectorAll(\'.op\').forEach(function(x){x.classList.remove(\'on\')});this.classList.add(\'on\');Views.dailyLog.syncKb()">' + r.label + '</button>';
         }).join('') +
       '</div><div class="hint">未解决 / 待跟进的记录会继续出现在「待跟进」列表</div></div>' +
+      // 需求①：结案沉淀改为此处勾选（默认不勾），保存时直接写入知识库，不再每次弹窗
+      '<div class="fr"><label>可复用经验<span class="lbl-note">默认不选；勾选后保存即写入知识库</span></label>' +
+      (function () {
+        var tk = editNo ? S.findTicket(editNo) : null;
+        var settled = !!(tk && (tk.kbRefs || []).length);
+        return '<label class="kb-check' + (settled ? ' on' : '') + '">' +
+          '<input type="checkbox" id="f-kb"' + (settled ? ' checked disabled data-settled="1"' : '') + '>' +
+          '<span>沉淀为可复用经验<span class="lbl-note">保存后自动写入「知识库」，可稍后继续完善</span></span>' +
+          '</label>' +
+          '<div class="hint" id="kbHint">' + (settled ? '已沉淀到知识库，无需重复沉淀' : '仅「已修复」的故障类记录可沉淀') + '</div>';
+      })() + '</div>' +
       '<div class="fr"><label>责任人 <b>*</b><span class="lbl-note">单选，仅限当天当班人员</span></label><div class="owner-pick" id="f-assignee">' + ownerSingleChips(selAssignee, duty, 'f-assignee', 'f-helpers') + '</div></div>' +
       '<div class="fr"><label>协助人<span class="lbl-note">多选，默认全选除责任人外的当班人员；不能与责任人重复</span></label>' +
       (function () {
@@ -379,6 +390,7 @@
     fillSymptoms(preset.symptom || '');
     filterQk();
     checkRoom();
+    syncKb();
   }
 
   // 故障表现下拉：随故障类型联动（选填）；无配置时禁用。prefix='f'新增 / 'b'批量
@@ -420,6 +432,7 @@
     filterQk();
     resetSymptomFill('f');
     fillSymptomsFor('f', '');
+    syncKb();
   }
   function onBatchFaultChange() {
     filterBatchQk();
@@ -549,7 +562,30 @@
     return el ? el.dataset.result : 'fixed';
   }
 
+  /** 「沉淀为可复用经验」复选框：仅已修复 + 故障类记录可勾选 */
+  function kbEligible(result, fault) {
+    return result === 'fixed' && !!fault && fault !== '正常' && fault !== '服务类';
+  }
+  function syncKb() {
+    var cb = document.getElementById('f-kb');
+    if (!cb || cb.dataset.settled === '1') return;   // 已沉淀的记录永久禁用，避免重复沉淀
+    var r = readResult();
+    var fault = gv('f-fault');
+    var ok = kbEligible(r, fault);
+    cb.disabled = !ok;
+    if (!ok) cb.checked = false;
+    var h = document.getElementById('kbHint');
+    if (h) {
+      if (ok) h.textContent = '保存后自动写入「知识库」';
+      else if (r !== 'fixed') h.textContent = '仅「已修复」的记录可沉淀';
+      else h.textContent = '「正常 / 服务类」无需沉淀';
+    }
+  }
+
   function saveAdd(keep) {
+    // 需求①：勾选「沉淀为可复用经验」才写知识库（默认不勾，不再每次弹窗打断）
+    var kbCb = document.getElementById('f-kb');
+    var wantKb = !!(kbCb && kbCb.checked && !kbCb.disabled);
     var d = {
       date: curDate,
       period: gv('f-period'),
@@ -618,12 +654,18 @@
         }
         U.closeModal();
       }
-      // 结案后闭环：弹窗问是否沉淀为知识库经验
-      if (d.status === 'closed' && ticketFault && ticketFault !== '正常' && ticketAction && ticketNo) {
-        // 异步弹窗，不阻塞页面跳转
-        setTimeout(function () {
-          askSettleKb(ticketNo, ticketFault, d.desc, ticketAction);
-        }, 200);
+      // 结案沉淀：只在勾选了「沉淀为可复用经验」时写入知识库，不再自动弹窗
+      if (wantKb && kbEligible(d.result, ticketFault) && ticketAction && ticketNo) {
+        try {
+          var tkKb = S.findTicket(ticketNo);
+          if (!tkKb || !(tkKb.kbRefs || []).length) {
+            var art = S.settleToKb(ticketNo, {
+              title: ticketAction.slice(0, 18) + '（' + ticketFault + '）',
+              extraSteps: [], notice: ''
+            });
+            U.toast('已沉淀为可复用经验：' + art.title, 'ok');
+          }
+        } catch (e) { U.toast('沉淀失败：' + (e.message || e), 'warn'); }
       }
       // 保存后落在「每日工作日志」页
       if (location.hash !== '#/daily-log') App.go('daily-log'); else refresh();
@@ -631,6 +673,15 @@
   }
 
   // ---------- 知识库闭环：结案后弹窗问是否沉淀 ----------
+
+  /** 详情抽屉补沉淀入口：从记录取上下文，走完整可编辑弹窗 */
+  function settleFromDetail(no) {
+    var t = S.findTicket(no);
+    if (!t) { U.toast('记录不存在', 'warn'); return; }
+    if ((t.kbRefs || []).length) { U.toast('该记录已沉淀过，无需重复', 'warn'); return; }
+    UI.closeDrawer();
+    askSettleKb(no, t.fault, t.desc || t.summary || '', t.action || '');
+  }
 
   /** 结案后弹窗让用户快速沉淀为知识库文章 */
   function askSettleKb(ticketNo, fault, desc, action) {
@@ -1267,6 +1318,14 @@
           (e[3] ? '<div class="tmm">' + S.esc(e[3]) + '</div>' : '') + '</div></div>';
       }).join('') + '</div></div>',
       '<button class="btn btn-ghost" onclick="Views.dailyLog.copyLog(\'' + S.esc(t.no) + '\')">复制</button>' +
+      // 需求①：新建时没勾沉淀的，事后仍可在这里补沉淀（走可编辑标题/步骤的完整弹窗）
+      (function () {
+        if (patrol || !t.action) return '';
+        if ((t.kbRefs || []).length) return '';
+        if (!t.fault || t.fault === '正常' || t.fault === '服务类') return '';
+        return '<button class="btn btn-ghost" onclick="Views.dailyLog.settleFromDetail(\'' + S.esc(t.no) + '\')">' +
+          U.icon('book', 13) + '沉淀为经验</button>';
+      })() +
       '<button class="btn btn-ghost" onclick="UI.closeDrawer()">关闭</button>' +
       (function () {
         var it = (S.isUnfixed(t) || S.isFollow(t)) ? carryItem(t, carry) : null;
@@ -1347,7 +1406,8 @@
     pendPageTo: pendPageTo, followPageTo: followPageTo,
     phrases: phrases, qkSet: qkSet, useQkDirect: useQkDirect,
     onFaultChange: onFaultChange, onBatchFaultChange: onBatchFaultChange, onSymptomChange: onSymptomChange,
-    fillSymptoms: fillSymptoms, fillSymptomsFor: fillSymptomsFor, askSettleKb: askSettleKb, confirmSettleKb: confirmSettleKb
+    fillSymptoms: fillSymptoms, fillSymptomsFor: fillSymptomsFor, askSettleKb: askSettleKb, confirmSettleKb: confirmSettleKb,
+    syncKb: syncKb, settleFromDetail: settleFromDetail
   };
   window.Views['daily-log'] = window.Views.dailyLog; // 路由键别名
 })();

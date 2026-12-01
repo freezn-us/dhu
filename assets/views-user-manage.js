@@ -148,7 +148,7 @@
     U.modal('新增用户',
       '<div class="form-row"><label>用户名</label><select class="input" id="um-dname">' + opts + '</select></div>' +
       '<div class="form-row"><label>登录名</label><input class="input" id="um-name" placeholder="英文 / 数字，如 zhangsan"></div>' +
-      '<div class="form-row"><label>初始密码</label><input class="input" id="um-pwd" type="password" placeholder="至少 1 位"></div>' +
+      '<div class="form-row"><label>初始密码</label><input class="input" id="um-pwd" type="password" placeholder="至少 6 位"></div>' +
       '<div class="form-row"><label>角色</label><select class="input" id="um-role">' +
       roleOptions('工程师') +
       '</select></div>' +
@@ -178,7 +178,7 @@
       '<div class="form-row"><label>角色</label><select class="input" id="um-erole">' +
       roleOptions(u.role) +
       '</select></div>' +
-      '<div class="form-row"><label>新密码</label><input class="input" id="um-newpwd" type="password" placeholder="留空则不修改密码"></div>' +
+      '<div class="form-row"><label>新密码</label><input class="input" id="um-newpwd" type="password" placeholder="至少 6 位；留空则不修改密码"></div>' +
       (isSuper ? '<div class="hint">内置超级管理员不受工程师名单限制。</div>'
         : '<div class="hint">用户名须取自「基础配置 · 工程师名单」。</div>'),
       '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button><button class="btn btn-primary" id="um-savepwd">保存</button>');
