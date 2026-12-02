@@ -19,7 +19,7 @@ from reportlab.lib.utils import ImageReader
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCREENS = os.path.join(HERE, '_screens')
-OUT = os.path.join(HERE, '东华大学多媒体教室运维系统_使用手册_v1.3.0.pdf')
+OUT = os.path.join(HERE, '东华大学多媒体教室运维系统_使用手册_v2.2.2.pdf')
 
 # ================= 字体（同架构文档，复用） =================
 FONT, FONT_B = 'CJK', 'CJKB'
@@ -273,7 +273,7 @@ def make_page_rules(total):
         canvas.line(X_L, A4[1] - 22, X_R, A4[1] - 22)
         canvas.setFillColor(TEXT_CAP)
         canvas.setFont(FONT, 8.5)
-        canvas.drawRightString(X_R, 12, '东华大学多媒体教室运维系统 · 使用手册  v1.3.0')
+        canvas.drawRightString(X_R, 12, '东华大学多媒体教室运维系统 · 使用手册  v2.2.2')
         canvas.drawCentredString(X_MID, 12,
             ('第 %d 页 / 共 %d 页') % (doc.page, total))
         canvas.restoreState()
@@ -290,11 +290,12 @@ def build_toc_placeholders():
 TOC_TITLES = [
     '一、3 分钟快速上手',
     '二、核心业务闭环',
-    '三、知识库与经验沉淀',
-    '四、数据与报表',
-    '五、系统设置',
-    '六、为什么选东华多媒体运维系统',
-    '七、常见问题 FAQ',
+    '三、每日工作日志进阶',
+    '四、知识库与经验沉淀',
+    '五、数据与报表',
+    '六、系统设置',
+    '七、为什么选东华多媒体运维系统',
+    '八、常见问题 FAQ',
 ]
 
 def build_toc_final(toc_map):
@@ -338,7 +339,7 @@ def build_cover():
     story.append(Spacer(1, 30))
     # 版本信息块
     info = [
-        ['手册版本', 'v1.3.0'],
+        ['手册版本', 'v2.2.2'],
         ['适用系统', 'Windows 7 / 10 / 11'],
         ['发布日期', time.strftime('%Y') + ' 年 ' + time.strftime('%m') + ' 月 ' + time.strftime('%d') + ' 日'],
     ]
@@ -389,7 +390,7 @@ def build_intro():
 
     # 登录
     story.append(Paragraph('第一步：登录系统', S['h2']))
-    story.append(Paragraph('默认账号是 <b>admin</b>，默认密码 <b>admin123</b>。管理员可以在「系统管理 → 用户与权限」里增加新账号、改密码。',
+    story.append(Paragraph('系统内置管理员账号 <b>admin</b>。首次启动时，系统会自动生成一个 <b>12 位随机初始密码</b>并写入数据目录里的一个提示文件，首次登录必须先把这个密码改掉才能继续使用（忘记初始密码可在服务器上重置）。密码至少 6 位，不能与登录名相同。管理员可以在「系统管理 → 用户与权限」里增加新账号、重置密码。',
                            S['body']))
     story.extend(pic('01-login.jpg', '登录页面（首次打开系统会看到这个界面）', width_pt=420))
 
@@ -460,17 +461,79 @@ def build_business():
 
     # 巡视打卡
     story.append(Paragraph('场景 5：日常巡视', S['h2']))
-    story.append(Paragraph('每天当班工程师要按排班去教室巡视。打开「巡视管理」扫码或手动打卡，系统自动生成一条"正常"的巡视日志，和维修日志一起归档。月末报表时可以看到"今天巡视了几间、报修了几间"。',
+    story.append(Paragraph('每天当班工程师要按排班去教室巡视。打开「巡视管理」扫码或手动打卡，系统自动生成一条"正常"的巡视日志，和维修日志一起归档。每天 0 点系统自动生成 3 个时段的巡视任务，并按教室/设备档案里的楼栋拆分成多媒体教室和机房两张清单；超过时段结束时间还没打卡的任务，会在打开系统时自动完成并补录为巡检日志。月末报表里可以看到"今天巡视了几间、报修了几间"。',
                            S['body']))
     story.extend(pic('08-patrol.jpg', '巡视打卡界面：每个教室一张卡片，点一下就完成', width_pt=460))
     return story
 
 
-def build_knowledge():
-    """第三章：知识库与经验沉淀。"""
+def build_daily_workflow():
+    """第二章补充：每日工作日志的三态流转、挂账确认、配件字典与权限（v2.2 新增）。"""
     story = []
     story.append(PageBreak())
-    story.append(Paragraph('三、知识库与经验沉淀', S['h1']))
+    story.append(Paragraph('三、每日工作日志进阶', S['h1']))
+    story.append(Paragraph('这一节讲 v2.2 版本重点打磨的日志闭环：三种处理状态、遗留挂账每天的确认、配件耗材的记录，以及谁能改删日志。这些都是日常用得最多、也最容易混淆的地方。',
+                           S['body']))
+
+    # 三态
+    story.append(Paragraph('三种处理状态：已修复 / 待跟进 / 未解决', S['h2']))
+    story.append(Paragraph('每条日志都有一个"处理状态"，决定它接下来怎么流转：', S['body']))
+    states = [
+        ['状态', '含义', '后续动作'],
+        ['已修复', '本次已经处理完成', '正常归档，退出待办清单'],
+        ['待跟进', '问题暂时处理了，但还需下次继续（如已报配件）', '继续留在「待跟进」列表，直到改回已修复'],
+        ['未解决', '本次没能解决', '继续挂账，每天需值班人员确认「已知悉」'],
+    ]
+    t = Table(states, colWidths=[80, PX_W - 80 - 130, 130])
+    t.setStyle(TableStyle([
+        ('FONT', (0, 0), (-1, -1), FONT, 9.5),
+        ('FONT', (0, 0), (-1, 0), FONT_B, 9.5),
+        ('BACKGROUND', (0, 0), (-1, 0), SOFT_BLUE),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('LEFTPADDING', (0, 0), (-1, -1), 8),
+        ('GRID', (0, 0), (-1, -1), 0.4, BORDER),
+    ]))
+    story.append(t)
+    story.append(Paragraph('小技巧：一条记录从"待跟进"改回"已修复"才算出清单；"未解决"不会自动消失，会一直提醒到真正修好为止。',
+                           S['tip']))
+
+    # 挂账确认与已知悉
+    story.append(Paragraph('遗留挂账与「已知悉」确认', S['h2']))
+    story.append(Paragraph('"未解决"的报修会一直挂在待办里，并累计挂账天数。每天值班的人员打开「每日工作日志」，顶部会提示"待跟进 / 未解决"清单；点「已知悉」表示"今天我看到了、认领了"，系统会逐条记录是谁、哪天确认的。',
+                           S['body']))
+    story.append(Paragraph('注意：「已知悉」只表示当天值班人员已经看到并认领，<b>不会改变记录状态、不会重置挂账天数、也不计入当天工作量</b>；只有把状态改成"已修复"，这条记录才会真正退出清单。清单还能一键全部已知悉，适合交接班时批量确认。',
+                           S['note']))
+
+    # 配件字典
+    story.append(Paragraph('配件 / 耗材字典与统计', S['h2']))
+    story.append(Paragraph('处理时换了什么配件、用了多少耗材，可以在记录里结构化登记（如"HDMI线 ×2根"），来源统一取自「配件字典」，避免每次手打名称不一致。这些数据会自动汇总进报表，月底能看到哪些配件消耗最多、哪些教室最常换件。',
+                           S['body']))
+    story.append(Paragraph('打开任意一条日志的详情抽屉，在"处理结果"下方能看到独立的「更换配件 / 耗材」区块，按行显示配件名称和数量；老数据里只有文本的配件也能正常显示。',
+                           S['note']))
+
+    # 二次处理人
+    story.append(Paragraph('二次处理人（当天排班下拉）', S['h2']))
+    story.append(Paragraph('需要同事接手二次处理时，在处置流水里选「二次处理人」——下拉只列出当天排班的工程师，选好后只覆盖本次流水，不会改动原责任人。原责任人会灰化显示，避免误改。',
+                           S['body']))
+
+    # 编辑与删除权限
+    story.append(Paragraph('谁能编辑 / 删除日志', S['h2']))
+    story.append(Paragraph('系统默认的安全边界是：<b>普通用户只能编辑、删除当天填写的日志</b>（不限填报人），历史日期的日志只读；<b>巡视记录始终不可编辑、删除</b>（管理员也一样）。管理员不受日期限制。',
+                           S['body']))
+    story.append(Paragraph('如果确实需要让某位工程师修改历史日志，管理员可以在「系统管理 → 用户与权限」里给他勾选「编辑/删除全部日志（含历史）」这一项权限（按人或按用户组均可）。开启后，他在「日志查询」页就能看到历史记录的编辑按钮，可直接改删原记录。该开关默认关闭，不影响菜单可见性。',
+                           S['body']))
+    story.append(Paragraph('关于"编辑"和"复制"：记录行尾蓝色的「编辑」是改原记录，改完条数不变；浅灰色的「复制」是新建一条，弹窗标题会写明"新增记录（复制自 xxx）"并提示保存后会多一条。想改原记录就直接点编辑，不用复制。所有改删都会二次确认并写入审计日志。',
+                           S['tip']))
+    return story
+
+
+def build_knowledge():
+    """第四章：知识库与经验沉淀。"""
+    story = []
+    story.append(PageBreak())
+    story.append(Paragraph('四、知识库与经验沉淀', S['h1']))
     story.append(Paragraph('同样的故障反复出现、每次都要从头排查？知识库就是为了解决这个问题 —— 把每次处理的经验沉淀下来，下次同类故障一来就能直接用。',
                            S['body']))
     story.append(Spacer(1, 4))
@@ -547,10 +610,10 @@ def build_knowledge():
 
 
 def build_reports():
-    """第四章：数据与报表。"""
+    """第五章：数据与报表。"""
     story = []
     story.append(PageBreak())
-    story.append(Paragraph('四、数据与报表', S['h1']))
+    story.append(Paragraph('五、数据与报表', S['h1']))
 
     story.append(Paragraph('统计报表', S['h2']))
     story.append(Paragraph('「统计报表」页面给你四个维度的汇总：', S['body']))
@@ -566,6 +629,33 @@ def build_reports():
     story.append(Paragraph('报表支持一键导出 Excel，也可以直接在页面里点图表下方的"导出 PDF"给领导汇报。',
                            S['tip']))
 
+    # v2.2.2 月报三口径
+    story.append(Paragraph('月报统计口径（对齐东华运维月报）', S['h2']))
+    story.append(Paragraph('为了让系统报表能直接对上学院的月度运维工作汇报，v2.2.2 按以下三个口径做了校准：', S['body']))
+    calib = [
+        ['统计项', '口径说明'],
+        ['巡检班次', '只数"已完成且非系统自动补录"的巡视任务，分多媒体教室 / 机房两区呈现；自动补录和未打卡的不计入。'],
+        ['课时统计', '每占用一个"教室 × 节次"计 1 课时，分上课 / 借用 / 考试，含合计、峰值日与日均；统计范围（哪些教室计入、归到哪个区）可在基础配置里改，改完即时生效，不用重导课表。'],
+        ['系统软件更新', '统一分类里单列「系统软件更新」；工单 KPI 下会显示"维修及服务 N 起 · 其中系统/软件更新 M 项"，便于按附件口径填报。'],
+    ]
+    t = Table(calib, colWidths=[100, PX_W - 100])
+    t.setStyle(TableStyle([
+        ('FONT', (0, 0), (-1, -1), FONT, 9.5),
+        ('FONT', (0, 0), (-1, 0), FONT_B, 9.5),
+        ('BACKGROUND', (0, 0), (-1, 0), SOFT_BLUE),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('LEFTPADDING', (0, 0), (-1, -1), 8),
+        ('GRID', (0, 0), (-1, -1), 0.4, BORDER),
+    ]))
+    story.append(t)
+
+    # 排课查询
+    story.append(Paragraph('排课查询', S['h2']))
+    story.append(Paragraph('「排课查询」页面可以导入学院的课表 PDF，按日期查看每间教室的上课 / 借用 / 考试占用情况，并汇总成课时报表。所有登录用户都能上传课表，导入和删除操作都会记入审计日志。课表数据保存在服务端，导入一次即可长期查询。',
+                           S['body']))
+
     story.append(Paragraph('教室 / 设备档案', S['h2']))
     story.append(Paragraph('「教室档案」把每间教室和里面的设备绑在一起：投影仪的品牌型号、中控电脑的 IP、安装日期、保修到期日……报修时选教室，设备信息自动带出来，工程师不用再翻台账本。',
                            S['body']))
@@ -574,10 +664,10 @@ def build_reports():
 
 
 def build_settings():
-    """第四章：系统设置。"""
+    """第六章：系统设置。"""
     story = []
     story.append(PageBreak())
-    story.append(Paragraph('五、系统设置', S['h1']))
+    story.append(Paragraph('六、系统设置', S['h1']))
 
     story.append(Paragraph('基础配置', S['h2']))
     story.append(Paragraph('「基础配置」是管理员调整系统行为的地方 —— 教学楼列表、教室清单、排班日历、工程师名单都在这里维护。<br/>'
@@ -594,17 +684,36 @@ def build_settings():
     story.append(Paragraph('「用户与权限」页面做两件事：', S['body']))
     story.append(Paragraph('· <b>用户账号</b>：每个账号必须对应基础配置里的一个工程师（用户名从下拉框选，不能手填）。系统内置一个超级管理员 admin，不受限制；其他账号只能是普通用户或工程师，不能再设管理员。',
                            S['bullet']))
-    story.append(Paragraph('· <b>权限控制</b>：12 个菜单级权限点，按人勾或按用户组批量勾 —— 谁能接电话、谁能改配置、谁能看报表，一条一条精确控制。',
+    story.append(Paragraph('· <b>权限控制</b>：菜单级权限点，按人勾或按用户组批量勾 —— 谁能接电话、谁能改配置、谁能看报表，一条一条精确控制。其中「编辑/删除全部日志（含历史）」是行为开关，默认关闭；另有「审计日志」仅管理员可见。',
                            S['bullet']))
     story.extend(pic('13-user-manage.jpg', '用户与权限：新增用户时用户名是下拉框，只能选工程师名单里的人', width_pt=460))
+
+    # 统一分类字典
+    story.append(Paragraph('统一分类字典', S['h2']))
+    story.append(Paragraph('原来分开的"日志类型"和"教学阶段"已合并为一份「统一分类字典」。管理员可以在基础配置里新增、改名、改色、排序、设为默认或停用某个分类。这一份配置同时驱动三个地方：新增记录时的分类选择、日志查询页的类型筛选、统计报表的阶段筛选。改一次，全系统同步生效。',
+                           S['body']))
+    story.append(Paragraph('系统内置分类包括：报修处理、日常巡检、主动维护、其他事项，以及用于月报口径的「系统软件更新」。内置分类不能删除，但自定义分类可随时增删。',
+                           S['note']))
+
+    # 课时统计范围
+    story.append(Paragraph('课时统计范围', S['h2']))
+    story.append(Paragraph('基础配置里有「课时统计范围」面板，用一组规则决定哪些教室计入课时报表、归到"多媒体教室"还是"机房"分组。规则按教室名的匹配规则自上而下命中，可增删改名、排序、启停和设置分组颜色。默认已配好多媒体教室和机房两类，新增楼栋时只要加一条规则即可。',
+                           S['body']))
+    story.append(Paragraph('改完规则保存后立即生效 —— 历史已导入的课表数据也会按新规则重新归类，不需要重新导入 PDF。',
+                           S['tip']))
+
+    # 审计日志
+    story.append(Paragraph('审计日志', S['h2']))
+    story.append(Paragraph('「系统管理 → 审计日志」记录登录 / 退出、页面访问，以及日志、工单、巡视、配置、数据和用户管理的各类操作，详情用中文说明改了哪个模块、哪些内容（含修改前后的值）。可按日期、用户、模块、关键词检索并导出 CSV，仅管理员可见。',
+                           S['body']))
     return story
 
 
 def build_why():
-    """第五章：为什么选这套系统。"""
+    """第七章：为什么选这套系统。"""
     story = []
     story.append(PageBreak())
-    story.append(Paragraph('六、为什么选东华多媒体运维系统', S['h1']))
+    story.append(Paragraph('七、为什么选东华多媒体运维系统', S['h1']))
     story.append(Paragraph('市面上运维系统多是大而全的 SaaS —— 注册一个账号就能用，但付费贵、改不了、数据在别人云上。我们这套不一样：',
                            S['body']))
     story.append(Spacer(1, 4))
@@ -624,10 +733,10 @@ def build_why():
 
 
 def build_faq():
-    """第七章：常见问题 FAQ。"""
+    """第八章：常见问题 FAQ。"""
     story = []
     story.append(PageBreak())
-    story.append(Paragraph('七、常见问题 FAQ', S['h1']))
+    story.append(Paragraph('八、常见问题 FAQ', S['h1']))
     faqs = [
         ('忘记密码怎么办？',
          '找超级管理员 admin 重置。admin 是系统内置账号，不会被删除。如果 admin 密码也忘了，可以在服务器上运行命令行工具重置。'),
@@ -640,13 +749,11 @@ def build_faq():
         ('数据会不会丢？怎么备份？',
          '所有数据都在服务器上的 SQLite 数据库文件里（data/dhu_ops.db）。「基础配置」页有一键备份按钮，会在指定目录生成带时间戳的副本。建议每周自动备份一次。'),
         ('安装包多大？要求什么配置？',
-         '一键安装包约 30 MB，下载解压后双击 Setup.exe 即可。服务器运行 Windows 7 / 10 / 11，内存建议 2 GB 以上；客户端（其他电脑）只要有浏览器就行。'),
+         '一键安装包约 140 MB，下载解压后双击 DHU-Ops-Setup.exe 即可。服务器运行 Windows 7 / 10 / 11，内存建议 2 GB 以上；客户端（其他电脑）只要有浏览器就行。'),
         ('知识库条目可以编辑或删除吗？',
          '可以。管理员在「知识库」页面可以新增、编辑、删除任意条目；系统内置条目也可以编辑或删除。被工单引用过的条目删除后，工单上的引用记录仍保留，但条目不再出现在推荐列表中。'),
         ('导出的 PDF 报告里的文字能复制吗？',
          '能。统计报告由服务器直接生成矢量 PDF，文字可以被选中、复制和搜索，放大不失真，体积通常只有几百 KB，分页也不会把表格行切断；如果服务器生成失败，系统会自动回退为原来的本地导出方式。'),
-        ('系统提示「授权即将到期 / 已过期」怎么办？',
-         '打开「基础配置 → 授权信息」，把页面上的「本机机器码」发给厂商；厂商签发新的 license.json 后，管理员在同一页面点「导入授权文件」粘贴内容并保存即可恢复，不需要重装或迁移数据。授权到期后有 7 天宽限期（只能查看、不能新增），超过宽限期系统会锁屏停止服务。'),
     ]
     for q, a in faqs:
         story.append(Paragraph('Q：' + q, ParagraphStyle('FQ', fontName=FONT_B, fontSize=11, leading=18,
@@ -679,6 +786,7 @@ def build_story(toc_map=None):
     # 正文
     story.extend(build_intro())
     story.extend(build_business())
+    story.extend(build_daily_workflow())
     story.extend(build_knowledge())
     story.extend(build_reports())
     story.extend(build_settings())
@@ -696,7 +804,7 @@ def build_story(toc_map=None):
     story.append(Spacer(1, 60))
     story.append(HRFlowable(width="60%", thickness=0.8, color=LINE))
     story.append(Spacer(1, 10))
-    story.append(Paragraph('东华大学 · 多媒体教室运维系统  v1.3.0  使用手册',
+    story.append(Paragraph('东华大学 · 多媒体教室运维系统  v2.2.2  使用手册',
                            ParagraphStyle('FTR2', fontName=FONT, fontSize=9, leading=14,
                                           textColor=TEXT_CAP, alignment=TA_CENTER, wordWrap='CJK')))
     return story
@@ -705,7 +813,7 @@ def build_story(toc_map=None):
 def main():
     meta = dict(leftMargin=24*mm, rightMargin=24*mm, topMargin=20*mm, bottomMargin=20*mm,
                 title='东华大学多媒体教室运维系统 · 使用手册',
-                author='东华大学', subject='多媒体教室运维系统使用手册 v1.3.0')
+                author='东华大学', subject='多媒体教室运维系统使用手册 v2.2.2')
 
     buf1 = io.BytesIO()
     d1 = ManualDoc(buf1, **meta)
