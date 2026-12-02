@@ -208,18 +208,53 @@
         var duration = function (label, value, cls) {
           return _scheduleKpi(label, _scheduleNum(value) + '<small> 分钟</small>', '折合 ' + (Math.round((value || 0) / 6) / 10) + ' 小时', cls);
         };
+        // 分区汇总（附件口径：多媒体教室 / 机房），来自服务端 byZone
+        var zoneRows = '';
+        var zones = x.byZone || {};
+        Object.keys(zones).forEach(function (z) {
+          var v = zones[z] || {};
+          zoneRows += '<tr><td>' + S.esc(z) + '</td><td class="num">' + _scheduleNum(v.rooms || 0) + '</td>' +
+            '<td class="num">' + _scheduleNum(v.class_count || 0) + '</td>' +
+            '<td class="num">' + _scheduleNum(v.borrow_count || 0) + '</td>' +
+            '<td class="num">' + _scheduleNum(v.exam_count || 0) + '</td>' +
+            '<td class="num"><b>' + _scheduleNum((v.class_count || 0) + (v.borrow_count || 0) + (v.exam_count || 0)) + '</b></td></tr>';
+        });
+        var zoneTable = zoneRows
+          ? '<div class="tbl-wrap" style="margin-top:12px"><table class="tbl"><thead><tr><th>区域</th><th class="num">教室数</th><th class="num">上课</th><th class="num">借用</th><th class="num">考试</th><th class="num">合计课时</th></tr></thead><tbody>' + zoneRows + '</tbody></table></div>'
+          : '';
+        // 逐日课时表（附件口径：每日 多媒体/机房/合计）
+        var dayRows = '';
+        (cache.data.days || []).forEach(function (d) {
+          var bz = d.byZone || {};
+          var media = 0, lab = 0;
+          Object.keys(bz).forEach(function (z) {
+            var v = bz[z] || {};
+            var c = (v.class_count || 0) + (v.borrow_count || 0) + (v.exam_count || 0);
+            if (z.indexOf('机房') >= 0) lab += c; else media += c;
+          });
+          var total = d.total_count != null ? d.total_count : media + lab;
+          dayRows += '<tr><td>' + S.esc(d.date) + ' ' + S.esc(d.weekday || '') + '</td>' +
+            '<td class="num">' + _scheduleNum(media) + '</td><td class="num">' + _scheduleNum(lab) + '</td>' +
+            '<td class="num"><b>' + _scheduleNum(total) + '</b></td></tr>';
+        });
+        var dayTable = dayRows
+          ? '<details style="margin-top:12px"><summary style="cursor:pointer;color:var(--blue);font-size:13px">逐日课时明细（' + (cache.data.days || []).length + ' 天）</summary>' +
+            '<div class="tbl-wrap" style="margin-top:8px;max-height:320px;overflow:auto"><table class="tbl"><thead><tr><th>日期</th><th class="num">多媒体</th><th class="num">机房</th><th class="num">合计</th></tr></thead><tbody>' + dayRows + '</tbody></table></div></details>'
+          : '';
         body = '<div class="kpis">' +
-          _scheduleKpi('可用教室', _scheduleNum(x.available_rooms) + '<small> 间</small>', '已导入排课表中的普通教室并集') +
-          _scheduleKpi('使用教室', _scheduleNum(x.used_rooms) + '<small> 间</small>', '至少有课 / 借 / 考的普通教室', 'green') +
-          _scheduleKpi('使用率', rate, '按教室数覆盖率，不是时段利用率', 'cyan') +
-          _scheduleKpi('上课节数', _scheduleNum(x.class_count) + '<small> 节</small>', '连续 2 个时段计 2 节', 'purple') +
-          _scheduleKpi('借用节数', _scheduleNum(x.borrow_count) + '<small> 节</small>', '按普通教室逐时段累计', 'orange') +
-          (x.exam_count ? _scheduleKpi('考试节数', _scheduleNum(x.exam_count) + '<small> 节</small>', '考试计入使用教室和总时长') : '') +
+          _scheduleKpi('合计课时', _scheduleNum(x.total_count) + '<small> 课时</small>',
+            '峰值 ' + _scheduleNum(x.peakCount) + '（' + S.esc(x.peakDate || '—') + '）· 日均 ' + _scheduleNum(x.avgCount), 'blue') +
+          _scheduleKpi('上课课时', _scheduleNum(x.class_count) + '<small> 课时</small>', '课', 'purple') +
+          _scheduleKpi('借用课时', _scheduleNum(x.borrow_count) + '<small> 课时</small>', '借', 'orange') +
+          (x.exam_count ? _scheduleKpi('考试课时', _scheduleNum(x.exam_count) + '<small> 课时</small>', '考') : '') +
+          _scheduleKpi('可用教室', _scheduleNum(x.available_rooms) + '<small> 间</small>', '按统计范围配置', 'cyan') +
+          _scheduleKpi('使用率', rate, '按教室数覆盖率', 'green') +
           '</div><div class="kpis" style="margin-bottom:0">' +
           duration('使用总时长', x.total_minutes) + duration('上课时长', x.class_minutes, 'purple') +
           duration('借用时长', x.borrow_minutes, 'orange') +
           (x.exam_minutes ? duration('考试时长', x.exam_minutes) : '') + '</div>' +
-          '<div class="chart-tip">仅统计普通教室；多教室并行使用分别累计。未导入日期不参与计算；本区块只响应日期筛选，不随工单阶段筛选变化。</div>';
+          zoneTable + dayTable +
+          '<div class="chart-tip">每占用一个「教室×节次」计 1 课时（课/借/考）。多媒体/机房归属与纳入范围由「基础配置 → 课时统计范围」决定，改配置即时生效、无需重导 PDF。未导入日期不参与计算；本区块只响应日期筛选。</div>';
       }
     }
     return '<div class="card" id="report-schedule" style="margin-bottom:16px">' + head + body + '</div>';
@@ -292,6 +327,9 @@
       '<div class="kpi purple"><div class="lab">平均处理时长</div><div class="val">' + (s.avgHandle == null ? '—' : s.avgHandle) + '<small> 分</small></div><div class="sub">到场→处理完成</div></div>' +
       '<div class="kpi cyan"><div class="lab">平均满意度</div><div class="val">' + (s.satisfaction == null ? '—' : s.satisfaction.toFixed(1)) + '<small> / 5</small></div><div class="sub">紧急工单 ' + s.urgent + ' 条</div></div>' +
       '</div>' +
+      (s.repairTotal != null
+        ? '<div class="chart-tip" style="margin-top:-6px">月报口径：维修及服务 <b>' + _scheduleNum(s.repairTotal) + '</b> 起（非巡检记录）· 其中系统/软件更新 <b>' + _scheduleNum(s.sysUpdateCount) + '</b> 项（「系统软件更新」分类）。</div>'
+        : '') +
 
       // ========== 排课使用（与工单阶段筛选无关） ==========
       _renderScheduleBlock(_scheduleCache) +
@@ -353,6 +391,7 @@
         '总任务 <b>' + patrol.total + '</b> · 已完成 <b>' + patrol.done + '</b> · ' +
         (patrol.completionRate != null ? '完成率 <b>' + patrol.completionRate + '%</b>' : '') +
         (patrol.linkedTickets ? ' · 异常转工单 <b>' + patrol.linkedTickets + '</b>' : '') +
+        (patrol.shifts ? ' · <span style="color:var(--blue)">巡检班次 <b>' + patrol.shifts.total + '</b>（多媒体 ' + patrol.shifts.media + ' / 机房 ' + patrol.shifts.lab + '）</span>' : '') +
       '</span>' : '') + '</div>' +
       (patrol ? _renderPatrolBlock(patrol) : '<div class="empty">正在加载巡视数据...</div>') + '</div>' +
 
@@ -411,7 +450,17 @@
         '<span class="n" style="color:' + cls + '">' + r + '%</span></div>';
     }).join('');
 
-    return '<div class="grid grid-2" style="gap:16px">' +
+    // 附件口径巡检班次（完成且非自动补录，多媒体/机房分区）
+    var shiftHtml = p.shifts
+      ? '<div class="kpis" style="margin-bottom:14px">' +
+        _scheduleKpi('巡检班次', _scheduleNum(p.shifts.total) + '<small> 次</small>',
+          '完成且非自动补录', 'blue') +
+        _scheduleKpi('多媒体教室', _scheduleNum(p.shifts.media) + '<small> 次</small>', '一教/二教等', 'green') +
+        _scheduleKpi('机房', _scheduleNum(p.shifts.lab) + '<small> 次</small>', '楼栋含「机房」') +
+        '</div>'
+      : '';
+    return shiftHtml +
+      '<div class="grid grid-2" style="gap:16px">' +
       '<div><div style="font-size:11px;color:#8f959e;margin-bottom:8px">近 14 天每日巡视完成率</div>' +
       '<div class="bars">' + dailyBar + '</div></div>' +
       '<div><div style="font-size:11px;color:#8f959e;margin-bottom:8px">参与工程师工作量</div>' +

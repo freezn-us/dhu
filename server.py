@@ -16,6 +16,7 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -409,6 +410,9 @@ def init_db():
     pcols = [r[1] for r in c.execute('PRAGMA table_info(patrols_mart)').fetchall()]
     if 'building' not in pcols:
         c.execute('ALTER TABLE patrols_mart ADD COLUMN building TEXT NOT NULL DEFAULT ""')
+    # 升级：auto 标记超时自动补录的任务，班次口径需排除（附件口径只数人工巡视）
+    if 'auto' not in pcols:
+        c.execute('ALTER TABLE patrols_mart ADD COLUMN auto INTEGER NOT NULL DEFAULT 0')
     c.execute('CREATE TABLE IF NOT EXISTS devices_mart ('
               'id TEXT PRIMARY KEY, '
               'name TEXT, category TEXT, brand TEXT, sn TEXT, '
@@ -510,7 +514,7 @@ TICKETS_MART_COLS = (
     'duration_min', 'solved', 'satisfaction', 'parts', 'helpers', 'remark', 'updated_at')
 PATROLS_MART_COLS = (
     'id', 'date', 'period', 'name', 'plan', 'building', 'assignee', 'status', 'at', 'by', 'remark',
-    'abnormal', 'log_no', 'repair_no', 'fail_count', 'total_count', 'results_json', 'updated_at')
+    'abnormal', 'log_no', 'repair_no', 'fail_count', 'total_count', 'results_json', 'auto', 'updated_at')
 DEVICES_MART_COLS = (
     'id', 'name', 'category', 'brand', 'sn', 'room', 'building', 'bought_at', 'warranty_to',
     'repair_count', 'status', 'note', 'created_at', 'updated_at')
@@ -668,6 +672,7 @@ def mart_sync(conn, state_obj):
                 p.get('assignee', ''), p.get('status', ''), p.get('at', ''), p.get('by', ''), p.get('remark', ''),
                 p.get('abnormal', ''), p.get('logNo', ''), p.get('repairNo', ''),
                 fc, tc, json.dumps(p.get('results') or {}, ensure_ascii=False),
+                1 if p.get('auto') else 0,
                 now,
             ))
         stats['patrols'] = _sync_mart_table(c, 'patrols_mart', PATROLS_MART_COLS, rows)
@@ -1297,20 +1302,77 @@ def _schedule_slots(class_mask, borrow_mask, exam_mask, count):
     return out
 
 
-def _schedule_metrics(slots, rooms):
-    """按普通教室统计节数与时长；特殊行不参与任何普通教室指标。"""
+def _load_state_obj():
+    """读取当前 state 顶层对象（用于取课时统计范围等配置），失败返回 {}。"""
+    conn = get_db()
+    try:
+        row = conn.execute('SELECT json FROM state WHERE id=1').fetchone()
+        return json.loads(row['json']) if row and row['json'] else {}
+    except Exception:
+        return {}
+    finally:
+        conn.close()
+
+
+def _schedule_scope_from_state(obj):
+    """从 state.settings.scheduleScope.zones 读取课时统计范围配置。
+
+    返回 [(zone名, 编译后的正则)]，仅含 enabled 的项。配置缺失或非法时回退到
+    默认「一教/二教多媒体教室」，保证老版本行为不变。
+    """
+    zones = []
+    try:
+        raw = ((obj or {}).get('settings') or {}).get('scheduleScope') or {}
+        for z in (raw.get('zones') or []):
+            if not isinstance(z, dict) or z.get('enabled') is False:
+                continue
+            pattern = str(z.get('match') or '').strip()
+            if not pattern:
+                continue
+            try:
+                rx = re.compile(pattern)
+            except re.error:
+                continue
+            zones.append((str(z.get('zone') or z.get('name') or '其他').strip(), rx))
+    except Exception:
+        zones = []
+    if not zones:
+        zones = [('多媒体教室', re.compile(r'^松[12]\d{3}$'))]
+    return zones
+
+
+def _room_zone(name, scope):
+    """按统计范围配置判定教室归属；未命中返回 None（不计入课时）。"""
+    for zone, rx in scope:
+        if rx.search(name or ''):
+            return zone
+    return None
+
+
+def _schedule_metrics(slots, rooms, scope=None):
+    """按统计范围配置统计节数与时长。
+
+    scope 为 [(zone名, 正则)]；每个教室按名字匹配归属，命中且非 special 的行
+    才计入。机房行（special=1）只要命中配置也会被纳入 —— 这是「纳入机房」的关键：
+    占用 mask 早已写入 schedule_rooms，改配置即可生效，无需重导 PDF。
+    """
+    scope = scope or _schedule_scope_from_state(None)
     counts = {'class': 0, 'borrow': 0, 'exam': 0}
     minutes = {'class': 0, 'borrow': 0, 'exam': 0}
+    by_zone = {}
     available, used = set(), set()
     n = len(slots)
     for r in rooms:
-        if r['special']:
-            continue
         name = r['name'] if 'name' in r.keys() else ''
+        zone = _room_zone(name, scope)
+        if zone is None:
+            continue
         available.add(name)
         class_mask = int(r['class_mask'] or 0)
         borrow_mask = int(r['borrow_mask'] or 0)
         exam_mask = int(r['exam_mask'] or 0) if 'exam_mask' in r.keys() else 0
+        zc = by_zone.setdefault(zone, {'class': 0, 'borrow': 0, 'exam': 0, 'rooms': 0, 'used': 0})
+        zc['rooms'] += 1
         room_used = False
         for i in range(n):
             kind = None
@@ -1324,16 +1386,21 @@ def _schedule_metrics(slots, rooms):
                 continue
             counts[kind] += 1
             minutes[kind] += int((slots[i] or {}).get('minutes') or 45)
+            zc[kind] += 1
             room_used = True
         if room_used:
             used.add(name)
+            zc['used'] += 1
+    total_count = counts['class'] + counts['borrow'] + counts['exam']
     return {
         'available_rooms': len(available), 'used_rooms': len(used),
         'usage_rate': round(len(used) / len(available) * 100, 1) if available else None,
         'class_count': counts['class'], 'borrow_count': counts['borrow'],
-        'exam_count': counts['exam'], 'class_minutes': minutes['class'],
+        'exam_count': counts['exam'], 'total_count': total_count,
+        'class_minutes': minutes['class'],
         'borrow_minutes': minutes['borrow'], 'exam_minutes': minutes['exam'],
         'total_minutes': sum(minutes.values()),
+        'byZone': by_zone,
     }
 
 
@@ -1539,30 +1606,53 @@ def api_schedule_days(user):
     first_imported_date, last_imported_date = cov[0], cov[1]
     total_imported_days = int(cov[2] or 0)
     conn.close()
+    scope = _schedule_scope_from_state(_load_state_obj())
     by_date = {}
-    available, used = set(), set()
     for r in rrows:
         by_date.setdefault(r['date'], []).append(r)
-        if not r['special']:
-            available.add(r['name'])
-            if r['class_mask'] or r['borrow_mask'] or r['exam_mask']:
-                used.add(r['name'])
+    # 可用教室并集也按配置判定（含机房）
+    available, used = set(), set()
+    for r in rrows:
+        if _room_zone(r['name'], scope) is None:
+            continue
+        available.add(r['name'])
+        if r['class_mask'] or r['borrow_mask'] or r['exam_mask']:
+            used.add(r['name'])
     days = []
-    totals = {k: 0 for k in ('class_count', 'borrow_count', 'exam_count',
+    totals = {k: 0 for k in ('class_count', 'borrow_count', 'exam_count', 'total_count',
                              'class_minutes', 'borrow_minutes', 'exam_minutes', 'total_minutes')}
+    zone_totals = {}
+    peak = {'date': None, 'total_count': -1}
     for r in rows:
         slots = json.loads(r['slots_json'] or '[]')
-        metrics = _schedule_metrics(slots, by_date.get(r['date'], []))
+        metrics = _schedule_metrics(slots, by_date.get(r['date'], []), scope)
         item = dict(r)
         item.pop('slots_json', None)
         item['regular_rooms'] = metrics['available_rooms']
         item['available_rooms'] = metrics['available_rooms']
         item['used_rooms'] = metrics['used_rooms']
         item['usage_rate'] = metrics['usage_rate']
+        item['total_count'] = metrics['total_count']
+        item['byZone'] = metrics['byZone']
+        if metrics['total_count'] > peak['total_count']:
+            peak = {'date': r['date'], 'total_count': metrics['total_count']}
         for k in totals:
-            item[k] = metrics[k]
-            totals[k] += metrics[k]
+            if k in metrics:
+                totals[k] += metrics[k]
+        for z, zc in metrics['byZone'].items():
+            zt = zone_totals.setdefault(z, {'rooms': 0, 'used': 0,
+                                            'class_count': 0, 'borrow_count': 0, 'exam_count': 0, 'total_count': 0})
+            zt['rooms'] = max(zt['rooms'], zc.get('rooms', 0))
+            zt['used'] += zc.get('used', 0)
+            for k in ('class', 'borrow', 'exam'):
+                zt[k + '_count'] += zc.get(k, 0)
+            zt['total_count'] += zc.get('class', 0) + zc.get('borrow', 0) + zc.get('exam', 0)
         days.append(item)
+    if peak['total_count'] < 0:
+        peak = {'date': None, 'total_count': 0}
+    peak['total_count'] = max(0, peak['total_count'])
+    imported_days = len(days)
+    peak['avg_count'] = round(totals['total_count'] / imported_days, 1) if imported_days else 0
     nearest_imported_date = days[0]['date'] if days else None
     if not nearest_imported_date and total_imported_days:
         conn = get_db()
@@ -1575,13 +1665,15 @@ def api_schedule_days(user):
             conn.close()
         nearest_imported_date = before or after
     summary = {
-        'selected_days': (d2 - d1).days + 1, 'imported_days': len(days),
+        'selected_days': (d2 - d1).days + 1, 'imported_days': imported_days,
         'available_rooms': len(available), 'used_rooms': len(used),
         'usage_rate': round(len(used) / len(available) * 100, 1) if available else None,
         'first_imported_date': first_imported_date,
         'last_imported_date': last_imported_date,
         'total_imported_days': total_imported_days,
         'nearest_imported_date': nearest_imported_date,
+        'byZone': zone_totals,
+        'peakDate': peak['date'], 'peakCount': peak['total_count'], 'avgCount': peak['avg_count'],
     }
     summary.update(totals)
     return jsonify({'days': days, 'summary': summary})
@@ -1606,7 +1698,8 @@ def api_schedule_day(user):
     conn.close()
     slots = json.loads(row['slots_json'] or '[]')
     n = len(slots)
-    metrics = _schedule_metrics(slots, db_rooms)
+    scope = _schedule_scope_from_state(_load_state_obj())
+    metrics = _schedule_metrics(slots, db_rooms, scope)
     summary = {'rooms': row['room_count'], 'regular_rooms': metrics['available_rooms'],
                'special_rooms': max(0, row['room_count'] - metrics['available_rooms'])}
     summary.update(metrics)
@@ -3225,6 +3318,15 @@ def report_summary(_user):
     conn = get_db()
     # 基础计数
     total = conn.execute('SELECT COUNT(*) FROM tickets_mart' + clause, params).fetchone()[0]
+    # 附件口径参考：维修总数 = 非巡检记录；系统软件更新数 = 该分类记录。
+    # 用「日期范围」但不受 stage 筛选影响，作为固定口径对照。
+    base_clause, base_params = _ticket_base_where(from_date, to_date, '')
+    patrol_kw = " AND COALESCE(stage,'') NOT IN ('日常巡检','巡检') AND COALESCE(log_type,'') != 'patrol'"
+    repair_total = conn.execute('SELECT COUNT(*) FROM tickets_mart' + base_clause + patrol_kw,
+                                base_params).fetchone()[0]
+    sys_update = conn.execute(
+        "SELECT COUNT(*) FROM tickets_mart" + base_clause + " AND stage='系统软件更新'",
+        base_params).fetchone()[0]
     # F-01：补齐 v2.2.0 新增的 unfixed / follow，否则状态分布合计小于总量
     by_status = dict((k, 0) for k in ['new', 'assigned', 'processing', 'waiting',
                                       'unfixed', 'follow', 'resolved', 'closed', 'cancelled'])
@@ -3303,6 +3405,8 @@ def report_summary(_user):
     urgent = by_urg.get('紧急', 0)
     return jsonify({
         'total': total,
+        'repairTotal': repair_total,
+        'sysUpdateCount': sys_update,
         'byStatus': by_status,
         'closed': by_status.get('closed', 0),
         'open': total - by_status.get('closed', 0) - by_status.get('cancelled', 0),
@@ -3494,6 +3598,21 @@ def report_patrol(_user):
         ' AND ((abnormal IS NOT NULL AND abnormal != "") OR (log_no IS NOT NULL AND log_no != "") '
         '   OR (repair_no IS NOT NULL AND repair_no != ""))', params).fetchone()[0]
 
+    # 附件口径「巡检班次」：完成且非自动补录的巡视任务数，按多媒体 / 机房分区。
+    # 分区规则：building 含「机房」计入机房；其余（含历史空楼栋）计入多媒体教室。
+    shift_rows = conn.execute(
+        'SELECT building, COUNT(*) AS c FROM patrols_mart' + clause +
+        ' AND status="done" AND COALESCE(auto,0)=0 GROUP BY building', params).fetchall()
+    shifts = {'total': 0, 'media': 0, 'lab': 0}
+    for sr in shift_rows:
+        b = str(sr['building'] or '')
+        c = int(sr['c'] or 0)
+        if '机房' in b:
+            shifts['lab'] += c
+        else:
+            shifts['media'] += c
+        shifts['total'] += c
+
     conn.close()
     done = by_status.get('done', 0)
     miss = by_status.get('missed', 0)
@@ -3502,6 +3621,7 @@ def report_patrol(_user):
     return jsonify({
         'total': total, 'done': done, 'missed': miss, 'pending': pending,
         'completionRate': completion_rate,
+        'shifts': shifts,
         'daily': daily,
         'byPerson': by_person,
         'abnormal': [dict(r) for r in abnormal_rows],

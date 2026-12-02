@@ -47,6 +47,7 @@
       { k: 'parts', n: '配件字典', c: (st.settings.partCatalog || []).filter(function (p) { return p.active !== false; }).length },
       { k: 'roles', n: '角色配置', c: (st.settings.roles || []).length },
       { k: 'logtypes', n: '日志类型', c: S.categories().filter(function (x) { return x.enabled; }).length },
+      { k: 'scheduleScope', n: '课时统计范围', c: S.scheduleScope().zones.filter(function (z) { return z.enabled; }).length },
       { k: 'patrol', n: '巡视配置', c: st.settings.patrolItems.length },
       { k: 'schedule', n: '排班日历', c: Object.keys(st.settings.schedule || {}).length }
     ];
@@ -147,6 +148,10 @@
       // Tab 4: 日志阶段
       '<div class="tab-pane" id="tab-logtypes" style="display:' + (activeTab === 'logtypes' ? 'block' : 'none') + '">' +
       categoryPaneHtml() + '</div>' +
+
+      // Tab: 课时统计范围（多媒体/机房分区，改配置即时生效）
+      '<div class="tab-pane" id="tab-scheduleScope" style="display:' + (activeTab === 'scheduleScope' ? 'block' : 'none') + '">' +
+      scheduleScopePaneHtml() + '</div>' +
 
       // Tab 5: 巡视配置
       '<div class="tab-pane" id="tab-patrol" style="display:' + (activeTab === 'patrol' ? 'block' : 'none') + '">' +
@@ -395,6 +400,89 @@
     var list = stageList();
     if (!list[i]) return;
     saveStages(list, list[i]);
+  }
+
+  // ---------- 课时统计范围 ----------
+  // 报表层按这些规则重新判定教室归属，改配置即时生效，无需重导 PDF。
+  function scheduleScopePaneHtml() {
+    var zones = S.scheduleScope().zones;
+    var rows = zones.map(function (z, i) {
+      return '<div class="cfg-row" style="flex-wrap:wrap;gap:8px;align-items:center">' +
+        '<span style="color:#8f959e;width:18px">' + (i + 1) + '</span>' +
+        '<input id="ss-name-' + i + '" class="inp sm" style="width:120px" value="' + S.esc(z.name) + '" title="规则名称">' +
+        '<input id="ss-zone-' + i + '" class="inp sm" style="width:110px" value="' + S.esc(z.zone) + '" title="报表分组（如 多媒体教室 / 机房）">' +
+        '<input id="ss-match-' + i + '" class="inp sm mono" style="width:210px" value="' + S.esc(z.match) + '" title="教室名正则，按 PDF 中的教室名匹配">' +
+        '<input id="ss-color-' + i + '" type="color" value="' + S.esc(z.color || '#1677ff') + '" style="width:32px;height:28px;border:1px solid #e5e6eb;border-radius:6px;padding:0">' +
+        '<label style="font-size:12px;white-space:nowrap"><input type="checkbox" id="ss-on-' + i + '"' + (z.enabled ? ' checked' : '') + '> 计入课时</label>' +
+        '<button class="btn btn-ghost btn-sm" onclick="Views.settings.moveScope(' + i + ',-1)" title="上移">↑</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="Views.settings.moveScope(' + i + ',1)" title="下移">↓</button>' +
+        '<button class="btn btn-ghost btn-sm danger" onclick="Views.settings.removeScope(' + i + ')" title="删除">删除</button>' +
+        '</div>';
+    }).join('');
+    return '<div class="card"><div class="card-head"><h3>' + U.icon('calendar') + '课时统计范围</h3>' +
+      '<span class="more">按教室名正则把排课表里的教室归入「多媒体教室 / 机房」等分组</span></div>' +
+      '<div class="hint" style="margin-bottom:12px;line-height:1.7">' +
+      '报表按以下规则<b>逐条匹配教室名</b>，命中即计入课时并归入对应分组；未命中的教室不计入。' +
+      '规则自上而下匹配，第一条命中生效。<br>' +
+      '示例：<code>^松[12]\\d{3}$</code> 匹配一教/二教多媒体教室；<code>机房</code> 匹配所有含「机房」的教室（如 5号机房）。<br>' +
+      '<b>改配置即时生效</b>，无需重新导入排课表 PDF —— 教室占用数据已完整保存，只是按当前规则重新归类。' +
+      '</div>' +
+      '<div style="margin-bottom:10px">' + rows + '</div>' +
+      '<div style="display:flex;gap:8px;align-items:center">' +
+      '<button class="btn btn-primary btn-sm" onclick="Views.settings.addScope()">' + U.icon('plus') + '新增规则</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="Views.settings.saveScope()">' + U.icon('save', 14) + '保存配置</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="Views.settings.resetScope()">恢复默认</button>' +
+      '</div></div>';
+  }
+  function collectScope() {
+    var zones = S.scheduleScope().zones;
+    return zones.map(function (z, i) {
+      return {
+        id: z.id,
+        name: fieldVal('ss-name-' + i) || ('规则' + (i + 1)),
+        zone: fieldVal('ss-zone-' + i) || ('规则' + (i + 1)),
+        match: fieldVal('ss-match-' + i),
+        color: (document.getElementById('ss-color-' + i) || {}).value || z.color,
+        enabled: !!(document.getElementById('ss-on-' + i) || {}).checked
+      };
+    });
+  }
+  function addScope() {
+    var zones = collectScope();
+    zones.push({ id: 'z' + Date.now(), name: '新分组', zone: '新分组', match: '^松3\\d{3}$', enabled: true, color: '#8f959e' });
+    App.render();
+  }
+  function removeScope(i) {
+    var zones = collectScope();
+    if (zones.length <= 1) { U.toast('至少保留一条规则', 'warn'); return; }
+    zones.splice(i, 1);
+    App.render();
+  }
+  function moveScope(i, dir) {
+    var zones = collectScope();
+    var j = i + dir;
+    if (j < 0 || j >= zones.length) return;
+    var tmp = zones[i]; zones[i] = zones[j]; zones[j] = tmp;
+    App.render();
+  }
+  function saveScope() {
+    var zones = collectScope();
+    try {
+      S.updateScheduleScope(zones);
+      U.toast('课时统计范围已保存，报表即时生效', 'ok');
+      App.render();
+    } catch (e) {
+      U.toast(e && e.message ? e.message : '保存失败', 'warn');
+    }
+  }
+  function resetScope() {
+    if (!window.confirm('恢复为默认规则（多媒体教室 + 机房）？当前配置将被覆盖。')) return;
+    S.updateScheduleScope([
+      { id: 'z_media', name: '多媒体教室', match: '^松[12]\\d{3}$', zone: '多媒体教室', enabled: true, color: '#1677ff' },
+      { id: 'z_lab', name: '机房', match: '机房', zone: '机房', enabled: true, color: '#52c41a' }
+    ]);
+    U.toast('已恢复默认统计范围', 'ok');
+    App.render();
   }
 
   // ---------- 巡视配置 ----------
@@ -1152,6 +1240,7 @@
     addPart: addPart, partForm: partForm, savePartForm: savePartForm, togglePart: togglePart,
     removePart: removePart, partTemplate: partTemplate, pickPartFile: pickPartFile, partFile: partFile,
     savePatrolConfig: savePatrolConfig, addPatrolItem: addPatrolItem, removePatrolItem: removePatrolItem,
+    addScope: addScope, removeScope: removeScope, moveScope: moveScope, saveScope: saveScope, resetScope: resetScope,
     addStage: addStage, renameStage: renameStage, removeStage: removeStage, setDefaultStage: setDefaultStage,
     renameCategory: renameCategory, colorCategory: colorCategory, toggleCategory: toggleCategory,
     setDefaultCategory: setDefaultCategory, moveCategory: moveCategory,

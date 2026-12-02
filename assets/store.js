@@ -105,6 +105,19 @@
   syncLogTypes();
 
   // 把统一分类同步回兼容字段，保证报表、导出与旧客户端逻辑不因字段升级而失效。
+  // 附件口径：「系统/软件类更新」为维修的子集，单分类建模时作为一个独立日志类型列出。
+  // 纯配置项（builtinKey=null），不绑定业务行为；老数据一次性迁移补齐。
+  var SYS_UPDATE_CATEGORY = { id: 'cat_sysupdate', name: '系统软件更新', color: '#13a8a8',
+    desc: '系统/软件/网络类更新（上网认证、客户端、教师机软件、快照同步等）', builtinKey: null, enabled: true };
+  function ensureSysUpdateCategory(cats) {
+    if (!Array.isArray(cats)) return cats;
+    var found = cats.some(function (x) {
+      return x && (x.id === SYS_UPDATE_CATEGORY.id || String(x.name || '').indexOf('系统软件更新') >= 0);
+    });
+    if (!found) cats.push(JSON.parse(JSON.stringify(SYS_UPDATE_CATEGORY)));
+    return cats;
+  }
+
   function syncLegacyCategoryFields(s) {
     var cats = (s && s.categories) || [];
     var enabled = cats.filter(function (x) { return x.enabled; });
@@ -119,6 +132,43 @@
     if (!s.logTypes.length) s.logTypes = JSON.parse(JSON.stringify(LOG_TYPE_DEFAULTS));
     var defBuiltin = builtins.filter(function (x) { return x.id === s.defaultCategory; })[0] || builtins[0];
     s.defaultLogType = defBuiltin ? defBuiltin.builtinKey : 'repair';
+  }
+
+  // 课时统计范围默认配置：
+  // - match 为教室名正则（在原 PDF 教室名上匹配，支持「松1101」「5号机房」等）；
+  // - zone 为报表分组（附件口径：多媒体教室 / 机房）；
+  // - enabled=false 的行不计入课时，但仍保留在排课详情里。
+  // 默认同时纳入多媒体教室与机房；运维可在基础配置里改正则、加减分组，无需改代码或重导 PDF。
+  var SCHEDULE_SCOPE_DEFAULT = {
+    zones: [
+      { id: 'z_media', name: '多媒体教室', match: '^松[12]\\d{3}$', zone: '多媒体教室', enabled: true, color: '#1677ff' },
+      { id: 'z_lab',   name: '机房',       match: '机房',           zone: '机房',       enabled: true, color: '#52c41a' }
+    ]
+  };
+  function normalizeScheduleScope(s) {
+    s = s || {};
+    var raw = (s.scheduleScope && s.scheduleScope.zones) || [];
+    if (!Array.isArray(raw) || !raw.length) {
+      s.scheduleScope = JSON.parse(JSON.stringify(SCHEDULE_SCOPE_DEFAULT));
+      return s.scheduleScope;
+    }
+    var out = [];
+    raw.forEach(function (z, i) {
+      if (!z) return;
+      var name = String(z.name || z.zone || '').trim();
+      if (!name) return;
+      var pattern = String(z.match || '').trim();
+      if (!pattern) return;
+      try { new RegExp(pattern); } catch (e) { return; } // 非法正则忽略，避免拖垮报表
+      out.push({
+        id: String(z.id || ('z' + i)), name: name, match: pattern,
+        zone: String(z.zone || name).trim(), enabled: z.enabled !== false,
+        color: /^#[0-9a-fA-F]{6}$/.test(z.color || '') ? z.color : '#8f959e'
+      });
+    });
+    if (!out.length) out = JSON.parse(JSON.stringify(SCHEDULE_SCOPE_DEFAULT.zones));
+    s.scheduleScope = { zones: out };
+    return s.scheduleScope;
   }
 
   var URGENCY = {
@@ -247,7 +297,7 @@
         defaultStage: DEFAULT_STAGE,
         logTypes: JSON.parse(JSON.stringify(LOG_TYPE_DEFAULTS)),
         defaultLogType: 'repair',
-        categories: JSON.parse(JSON.stringify(CATEGORY_DEFAULTS)),
+        categories: ensureSysUpdateCategory(JSON.parse(JSON.stringify(CATEGORY_DEFAULTS))),
         defaultCategory: 'repair',
         faultTypes: deepCopy(FAULT_TYPES),
         engineers: deepCopy(ENGINEERS),
@@ -256,6 +306,9 @@
         patrolNormalSummary: PATROL_SUMMARY_DEFAULT,
         patrolNormalAction: PATROL_ACTION_DEFAULT,
         rooms: (global.DHU_ROOMS || []).map(function (r) { return { no: r.no, capacity: r.capacity, building: r.building, zone: 'A区', roomType: '多媒体教室', active: true }; }),
+        // 课时统计范围：报表层按此规则重新判定教室归属，纯配置即可纳入机房/新楼栋，无需重导 PDF。
+        // zones[].match 为教室名正则；zone 为归属分组（多媒体教室 / 机房 / 自定义）；enabled 控制是否计入课时。
+        scheduleScope: JSON.parse(JSON.stringify(SCHEDULE_SCOPE_DEFAULT)),
         schedule: {}    // { "2026-11-01": ["周佳辉","李巍巍"], ... }
         // 用户账号只存服务端 users 表，前端 state 不含任何密码
       },
@@ -736,6 +789,12 @@
       });
     });
     if (!catNorm.length) catNorm = JSON.parse(JSON.stringify(CATEGORY_DEFAULTS));
+    // 口径③-A：一次性补齐「系统软件更新」分类（老版本 state 没有该项）。
+    // 用迁移标记保证只补一次：运维之后删除该分类不会被自动加回。
+    if (!state.migratedSysUpdateCat) {
+      ensureSysUpdateCategory(catNorm);
+      state.migratedSysUpdateCat = true;
+    }
     if (!catNorm.some(function (x) { return x.enabled; })) catNorm[0].enabled = true;
     state.settings.categories = catNorm;
     var defCat = state.settings.defaultCategory || state.settings.defaultLogType || state.settings.defaultStage;
@@ -748,6 +807,7 @@
     state.settings.faultTypes.forEach(function (f) { if (!Array.isArray(f.symptoms)) f.symptoms = []; });
     if (!Array.isArray(state.settings.engineers) || !state.settings.engineers.length) state.settings.engineers = deepCopy(ENGINEERS);
     if (!Array.isArray(state.settings.rooms) || !state.settings.rooms.length) state.settings.rooms = emptyState().settings.rooms;
+    normalizeScheduleScope(state.settings);
     if (!state.settings.schedule || typeof state.settings.schedule !== 'object') state.settings.schedule = {};
     // 资产档案与知识库兜底（旧版本数据没有这两个字段）
     if (!state.assets || !Array.isArray(state.assets.devices)) state.assets = { devices: [] };
@@ -3995,6 +4055,16 @@
     activeBuildings: activeBuildings, patrolBuildings: patrolBuildings,
     updateLogTypes: updateLogTypes, updateCategories: updateCategories,
     categories: function () { return JSON.parse(JSON.stringify((state && state.settings && state.settings.categories) || CATEGORY_DEFAULTS)); },
+    scheduleScope: function () { return JSON.parse(JSON.stringify(normalizeScheduleScope((state && state.settings) || {}))); },
+    updateScheduleScope: function (zones) {
+      if (!Array.isArray(zones) || !zones.length) throw new Error('至少保留一条统计范围规则');
+      var scope = normalizeScheduleScope({ scheduleScope: { zones: zones } });
+      if (!scope.zones.some(function (z) { return z.enabled; })) throw new Error('至少启用一条统计范围规则');
+      state.settings.scheduleScope = scope;
+      audit('配置', '课时统计范围', '更新', zones.map(function (z) { return z.name + (z.enabled ? '' : '(停用)'); }).join('、'));
+      save();
+      return scope;
+    },
     categoryById: categoryById, matchCategory: matchCategory,
     logTypes: function () { return JSON.parse(JSON.stringify((state && state.settings && state.settings.logTypes) || LOG_TYPE_DEFAULTS)); },
     load: load, getState: getState, save: save,

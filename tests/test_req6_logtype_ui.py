@@ -158,22 +158,25 @@ try:
         pg.wait_for_timeout(400)
 
         # ---------- 统一分类页面 ----------
-        check('TC-76 统一分类字典 5 项', pg.evaluate('Store.categories().length') == 5,
-              pg.evaluate("Store.categories().map(function(c){return c.name})"))
+        # beta.4 起新增「系统软件更新」分类（口径③-A），基础分类 5 -> 6 项
+        cat_names = pg.evaluate("Store.categories().map(function(c){return c.name})")
+        check('TC-76 统一分类字典 6 项（含系统软件更新）',
+              len(cat_names) == 6 and '系统软件更新' in cat_names, cat_names)
         check('TC-76 教学阶段独立区块已取消', pg.evaluate(
             "document.getElementById('tab-logtypes').textContent.indexOf('教学阶段（报表筛选）')<0"))
         check('TC-76 页面提供新增与删除入口',
               pg.locator('#category-add').count() == 1 and
-              pg.locator('#tab-logtypes .lt-row [title="删除"]').count() == 5)
+              pg.locator('#tab-logtypes .lt-row [title="删除"]').count() == 6)
+        # 内置 4 项（故障报修/日常巡检/主动维护/其他事项），自定义 2 项（秋季学期/系统软件更新）
         check('TC-77 内置与自定义标记',
               pg.locator('#tab-logtypes .lt-kind.builtin').count() == 4 and
-              pg.locator('#tab-logtypes .lt-kind:not(.builtin)').count() == 1)
+              pg.locator('#tab-logtypes .lt-kind:not(.builtin)').count() == 2)
 
         # ---------- 新增 / 改名 / 排序 / 默认 / 删除 ----------
         pg.locator('#category-add').fill('春季学期')
         pg.evaluate('Views.settings.addCategory()')
         pg.wait_for_timeout(600)
-        check('TC-78 新增分类生效', pg.evaluate('Store.categories().length') == 6,
+        check('TC-78 新增分类生效', pg.evaluate('Store.categories().length') == 7,
               pg.evaluate("Store.categories().map(function(c){return c.name})"))
         spring_id = pg.evaluate("(Store.categories().filter(function(c){return c.name==='春季学期'})[0]||{}).id")
         check('TC-78 自定义分类无内置 key', pg.evaluate(
@@ -185,20 +188,20 @@ try:
         pg.evaluate("Views.settings.moveCategory(%s,-1)" % json.dumps(spring_id))
         pg.wait_for_timeout(500)
         check('TC-80 排序生效', pg.evaluate(
-            "Store.categories().map(function(c){return c.name})").index('春季学期B') == 4,
+            "Store.categories().map(function(c){return c.name})").index('春季学期B') == 5,
             pg.evaluate("Store.categories().map(function(c){return c.name})"))
         pg.evaluate("Views.settings.setDefaultCategory('cat_aut')")
         pg.wait_for_timeout(500)
         check('TC-81 指定默认生效', pg.evaluate("Store.getState().settings.defaultCategory") == 'cat_aut')
         remove_cat(spring_id)
-        check('TC-82 删除分类生效', pg.evaluate('Store.categories().length') == 5,
+        check('TC-82 删除分类生效', pg.evaluate('Store.categories().length') == 6,
               pg.evaluate("Store.categories().map(function(c){return c.name})"))
 
         # ---------- 查询下拉与双字段匹配 ----------
         go('tickets')
         opts = pg.locator('#q-type option').all_inner_texts()
         check('TC-83 查询下拉读统一分类',
-              opts == ['全部类型', '故障报修', '日常巡检', '主动维护', '其他事项', '秋季学期'], opts)
+              opts == ['全部类型', '故障报修', '日常巡检', '主动维护', '其他事项', '秋季学期', '系统软件更新'], opts)
         pg.locator('#q-type').select_option('cat_aut')
         pg.evaluate('Views.tickets.search()')
         pg.wait_for_timeout(400)
@@ -219,7 +222,7 @@ try:
         go('intake')
         intake_opts = pg.locator('#i-stage option').all_inner_texts()
         check('TC-86 新增记录阶段读统一分类',
-              intake_opts == ['故障报修', '日常巡检', '主动维护', '其他事项', '秋季学期'], intake_opts)
+              intake_opts == ['故障报修', '日常巡检', '主动维护', '其他事项', '秋季学期', '系统软件更新'], intake_opts)
         check('TC-86 默认项来自统一分类', pg.locator('#i-stage').input_value() == '秋季学期',
               pg.locator('#i-stage').input_value())
 
