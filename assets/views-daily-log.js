@@ -112,9 +112,10 @@
   // 权限：当天日志（含已修复/已结案）普通用户也可完整修改/删除；历史日期只读。
   // 巡检记录始终不可改；不限填报人。已结案记录被编辑后仍保持原结果与流水，仅改当前行。
   function canModify(t) {
-    if (!t || S.isPatrolLog(t)) return false;
+    if (!t || S.isPatrolLog(t)) return false;           // 巡检记录始终不可改删（含管理员）
     if (S.isAdmin()) return true;                       // 管理员：非巡检均可改删
-    return (t.date || S.fmtDate(t.createdAt)) === S.fmtDate(S.nowLocal()); // 普通用户：仅当天
+    if (S.hasPermission('log-all-edit')) return true;   // 开关开启：所有日期均可改删
+    return (t.date || S.fmtDate(t.createdAt)) === S.fmtDate(S.nowLocal()); // 关闭：仅当天
   }
 
   // 待填报 / 待跟进 分页（每页 PD_SIZE 条，紧凑页码）
@@ -751,7 +752,7 @@
     var t = S.findTicket(no);
     if (!t) { U.toast('记录不存在', 'warn'); return; }
     if (S.isPatrolLog(t)) { U.toast('巡检打卡记录请前往「巡视管理」查看', 'warn'); return; }
-    if (!canModify(t)) { U.toast('仅可修改当天日志，历史日期只读', 'warn'); return; }
+    if (!canModify(t)) { U.toast('仅可修改当天日志，历史日期只读（如需修改历史记录，请联系管理员开通「编辑/删除全部日志」权限）', 'warn'); return; }
     openAdd(null, {
       editNo: no,
       period: t.period,
@@ -773,7 +774,7 @@
     var t = S.findTicket(no);
     if (!t) return;
     if (S.isPatrolLog(t)) { U.toast('巡检记录不可删除', 'warn'); return; }
-    if (!canModify(t)) { U.toast('仅可删除当天日志，历史日期只读', 'warn'); return; }
+    if (!canModify(t)) { U.toast('仅可删除当天日志，历史日期只读（如需删除历史记录，请联系管理员开通「编辑/删除全部日志」权限）', 'warn'); return; }
     U.confirm('删除该记录', '删除后不可恢复，确认删除 ' + no + '（' + S.esc(t.summary || t.desc) + '）吗？', function () {
       S.removeTicket(no);
       U.toast('已删除', 'ok');

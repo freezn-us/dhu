@@ -49,7 +49,8 @@ if ($Full) {
         'tests\test_req9_fourfixes_ui.py',
         'tests\test_req10_parts_detail_ui.py',
         'tests\test_req11_kb_pwd.py',
-        'tests\test_req12_report_calibers.py'
+        'tests\test_req12_report_calibers.py',
+        'tests\test_req13_log_all_edit.py'
     )
 }
 if ($WithUi) { $tests += 'tests\ui_selftest.py' }

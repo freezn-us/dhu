@@ -755,11 +755,13 @@ def mart_backfill():
         return False
 
 
-# 可用权限点（与左侧菜单项一一对应；用户管理仅管理员可见，不进入勾选列表）
+# 可用权限点（大多与左侧菜单项一一对应；log-all-edit 为行为开关，不映射菜单；
+# 用户管理仅管理员可见，不进入勾选列表）
 PERMISSIONS = [
     {'key': 'dashboard', 'name': '工作台'},
     {'key': 'intake', 'name': '来电登记'},
     {'key': 'daily-log', 'name': '每日工作日志'},
+    {'key': 'log-all-edit', 'name': '编辑/删除全部日志（含历史）'},
     {'key': 'log-entry', 'name': '单条日志录入'},
     {'key': 'patrol', 'name': '巡视管理'},
     {'key': 'tickets', 'name': '日志查询'},

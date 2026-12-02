@@ -90,7 +90,8 @@
       '<td>' + S.esc(t.action || '—') + '</td><td>' + S.esc(t.assignee || '—') + '</td>' +
       '<td><span class="tag" style="background:' + status.color + '18;color:' + status.color + '">' + status.label + '</span></td>' +
       '<td><span class="tag" style="background:' + type.color + '18;color:' + type.color + '">' + type.label + '</span></td>' +
-      '<td onclick="event.stopPropagation()">' + (S.isAdmin() ? '<button class="ico-btn" onclick="Views.dailyLog.edit(\'' + S.esc(t.no) + '\')" title="编辑">' + U.icon('edit', 14) + '</button>' : '<span style="color:#b9bec7">—</span>') + '</td></tr>';
+      // 编辑入口：管理员 或 开通「编辑/删除全部日志」权限者；巡检记录始终不可编辑
+      '<td onclick="event.stopPropagation()">' + ((S.isAdmin() || S.hasPermission('log-all-edit')) && !S.isPatrolLog(t) ? '<button class="ico-btn" onclick="Views.dailyLog.edit(\'' + S.esc(t.no) + '\')" title="编辑">' + U.icon('edit', 14) + '</button>' : '<span style="color:#b9bec7">—</span>') + '</td></tr>';
   }
 
   function mobileCard(t) {
