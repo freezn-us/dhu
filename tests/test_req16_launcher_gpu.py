@@ -67,6 +67,19 @@ def main():
     check('TC-1612 无候选时走默认浏览器', desc2 == '默认浏览器', desc2)
     check('TC-1613 默认浏览器仍打开本系统', wb.call_args[0][0] == url, wb.call_args)
 
+    # 4) Chrome 优先：真实环境下首个候选应为 chrome.exe（Edge 账号认证链崩溃规避）
+    real = launcher.browser_candidates()
+    if real:
+        check('TC-1614 首个候选为Chrome', 'chrome.exe' in os.path.basename(real[0]).lower(), real[0])
+        edge_idx = [i for i, p in enumerate(real) if 'msedge.exe' in os.path.basename(p).lower()]
+        chrome_idx = [i for i, p in enumerate(real) if 'chrome.exe' in os.path.basename(p).lower()]
+        if chrome_idx and edge_idx:
+            check('TC-1615 Chrome索引小于Edge', min(chrome_idx) < min(edge_idx), (chrome_idx, edge_idx))
+        else:
+            check('TC-1615 Chrome为唯一候选', bool(chrome_idx), real)
+    else:
+        check('TC-1614 环境无浏览器候选(跳过)', True)
+
     print('\n结果: %d PASS, %d FAIL' % (PASS, FAIL))
     return 0 if FAIL == 0 else 1
 

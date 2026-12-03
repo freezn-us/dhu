@@ -23,8 +23,9 @@ TASK_NAME = 'DHU-Ops-Server'
 SERVER_EXE = 'dhu-ops-server.exe'
 DEFAULT_PORT = 8420
 NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
-# 禁用 GPU 硬件加速：规避 Edge/Chrome 的 ANGLE 渲染进程崩溃导致应用窗口闪退。
-# 仅影响本系统启动的浏览器窗口，不改用户浏览器的全局设置。
+# 辅助保险：禁用 GPU 硬件加速（对浏览器无害）。
+# 注意：v2.2.5 曾误判闪退为 GPU 问题；实际崩溃源于 Edge 账号认证链（oneauth.dll）
+# 与第三方注入。真正的修复是 browser_candidates() 让 Chrome 优先。
 BROWSER_FLAGS = ['--disable-gpu', '--disable-gpu-compositing']
 
 
@@ -97,13 +98,15 @@ def browser_candidates():
     pf = os.environ.get('ProgramFiles', r'C:\Program Files')
     pf86 = os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)')
     local = os.environ.get('LOCALAPPDATA', '')
+    # Chrome 优先：Edge 的账号认证链（oneauth.dll）在本机会话中反复空指针崩溃，
+    # 导致应用窗口闪退；Chrome 经实测零崩溃，故置于候选列表首位。
     names = [
-        os.path.join(pf86, r'Microsoft\Edge\Application\msedge.exe'),
-        os.path.join(pf, r'Microsoft\Edge\Application\msedge.exe'),
-        os.path.join(local, r'Microsoft\Edge\Application\msedge.exe') if local else '',
         os.path.join(pf, r'Google\Chrome\Application\chrome.exe'),
         os.path.join(pf86, r'Google\Chrome\Application\chrome.exe'),
         os.path.join(local, r'Google\Chrome\Application\chrome.exe') if local else '',
+        os.path.join(pf86, r'Microsoft\Edge\Application\msedge.exe'),
+        os.path.join(pf, r'Microsoft\Edge\Application\msedge.exe'),
+        os.path.join(local, r'Microsoft\Edge\Application\msedge.exe') if local else '',
     ]
     return [p for p in names if p and os.path.exists(p)]
 
