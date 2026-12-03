@@ -59,7 +59,7 @@
       '<div class="card"><div class="card-head"><h3>' + U.icon('file') + '使用手册下载</h3></div>' +
       '<div style="font-size:12.5px;line-height:1.9;color:#646a73">' +
       '完整的系统使用手册，包含快速上手、业务闭环、知识库沉淀、报表、系统设置、常见问题等章节，可离线查阅。' +
-      '<div style="margin-top:10px"><a class="btn btn-primary" href="/assets/docs/东华大学多媒体教室运维系统_使用手册_v2.2.3.pdf" download>' + U.icon('download', 14) + '下载使用手册 PDF（v2.2.3）</a></div>' +
+      '<div style="margin-top:10px"><a class="btn btn-primary" href="/assets/docs/东华大学多媒体教室运维系统_使用手册_v2.2.4.pdf" download>' + U.icon('download', 14) + '下载使用手册 PDF（v2.2.4）</a></div>' +
       '</div></div>' +
 
       '<div class="card"><div class="card-head"><h3>' + U.icon('alert') + '关于本系统</h3></div>' +
