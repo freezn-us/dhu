@@ -178,8 +178,10 @@ try:
         check('TC-106 巡检确认平铺带楼栋', all(' · ' in x and x.split(' · ')[-1] in ('一教', '二教', '三教') for x in chks), chks[:5])
         check('TC-106 时段名称保留', any(x.startswith('上午巡检') for x in chks) and any(x.startswith('晚上巡检') for x in chks), chks[:9])
 
-        # ---------- 导出入口无退化（导出列由独立测试覆盖，本处只验入口存在） ----------
-        check('TC-107 导出Excel按钮仍存在', pg.locator('button:has-text("导出Excel")').count() == 1)
+        # ---------- 导出入口已按需求移除（导出统一走「数据管理」页） ----------
+        check('TC-107 导出Excel按钮已移除', pg.locator('button:has-text("导出Excel")').count() == 0)
+        check('TC-107 保存今日日志按钮已移除', pg.locator('button:has-text("保存今日日志")').count() == 0)
+        check('TC-107 打印按钮已移除', pg.locator('button:has-text("打印")').count() == 0)
 
         js_errors = [e for e in errors if not e.startswith('console: Failed to load resource')]
         check('TC-108 无 JS 运行时错误', not js_errors, js_errors[:4])

@@ -179,9 +179,6 @@
         '<button class="btn btn-primary btn-sm" onclick="Views.dailyLog.add()">' + U.icon('plus') + '新增记录</button>' +
         '<button class="btn btn-green btn-sm" onclick="Views.dailyLog.batch()">' + U.icon('list') + '批量录入（同类故障多教室）</button>' +
         '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.phrases()">' + U.icon('zap') + '快捷短语</button>' +
-        '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.saveSheet()">保存今日日志</button>' +
-        '<button class="btn btn-ghost btn-sm" onclick="Views.dailyLog.exportDay()">' + U.icon('download') + '导出Excel</button>' +
-        '<button class="btn btn-ghost btn-sm" onclick="window.print()">' + U.icon('print') + '打印</button>' +
         '<span class="sync-note">' + (S.isAdmin() ? '' : (isToday ? '仅可修改/删除当天日志 · ' : '历史日期日志仅可查看 · ')) + '数据已自动保存</span>' +
       '</div></div>' +
 
@@ -387,6 +384,7 @@
     var pi = S.periodInfo(periodKey);
     U.modal('<span class="m-ico">' + U.icon('edit', 18) + '</span>' +
       (editNo ? '编辑记录' : (copyFrom ? '新增记录（复制自 ' + S.esc(copyFrom) + '）' : '新增记录')) +
+      '<span class="tag tag-blue" style="margin-left:8px;vertical-align:2px;font-size:12px">' + S.esc(curDate) + '</span>' +
       '<span class="modal-sub" id="addSub">' + pi.name + ' ' + pi.time + '</span>', body, foot, { wide: true });
     fillSymptoms(preset.symptom || '');
     filterQk();
@@ -1380,21 +1378,12 @@
     followPage = 1;
     refresh();
   }
-  function saveSheet() { U.toast('数据已实时自动保存，无需手动操作', 'ok'); }
-  function exportDay() {
-    try {
-      var wb = S.buildDailyWorkbook(curDate);
-      U.downloadWorkbook(wb.name, wb.sheets);
-      U.toast('已导出 ' + wb.name, 'ok');
-    } catch (err) { U.toast(err.message || String(err), 'err'); }
-  }
-
   function refresh() { App.render(); }
 
   window.Views = window.Views || {};
   window.Views.dailyLog = {
     render: render, refresh: refresh,
-    setDate: setDate, saveSheet: saveSheet, exportDay: exportDay,
+    setDate: setDate,
     add: openAdd, addToday: addToday, edit: edit, dup: dup, del: del, detail: detail, copyLog: copyLog, patrolDone: patrolDone,
     saveAdd: saveAdd, syncSub: syncSub, checkRoom: checkRoom, filterQk: filterQk, useQkInForm: useQkInForm,
     stepDuration: stepDuration, setDuration: setDuration, syncDuration: syncDuration,

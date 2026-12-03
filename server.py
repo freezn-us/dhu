@@ -3109,7 +3109,9 @@ def list_audit(_admin):
     if to_date:
         where.append('substr(ts,1,10) <= ?'); params.append(to_date)
     if who:
-        where.append('user = ?'); params.append(who)
+        # 筛选条件按「用户名」（display_name）：审计表 user 列存的是登录名，需先反查
+        where.append('(user = ? OR user IN (SELECT name FROM users WHERE display_name = ?))')
+        params += [who, who]
     if category:
         where.append('category = ?'); params.append(category)
     if keyword:
@@ -3123,8 +3125,10 @@ def list_audit(_admin):
     rows = conn.execute('SELECT id, ts, user, category, action, target, detail, ip FROM audit_logs'
                         + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?',
                         params + [size, (page - 1) * size]).fetchall()
+    # 下拉列出「用户名」而非登录名；历史遗留登录名（users 表中已无对应账号）不再出现
     users = [r[0] for r in conn.execute(
-        'SELECT DISTINCT user FROM audit_logs ORDER BY user').fetchall()]
+        "SELECT DISTINCT COALESCE(NULLIF(display_name, ''), name) FROM users "
+        "ORDER BY 1").fetchall()]
     conn.close()
     return jsonify({'total': total, 'page': page, 'size': size, 'users': users,
                     'categories': AUDIT_CATEGORIES,
