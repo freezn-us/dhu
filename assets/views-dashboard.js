@@ -19,6 +19,14 @@
 
   var BUILDING_ORDER = ['一教', '二教', '三教', '四教', '化工楼', '中南楼', '机房', '其他'];
 
+  // 工作台大日期：2026年12月3日 星期四（与系统日期口径一致，取本机日期）
+  function bigDateHtml() {
+    var d = new Date();
+    var s = U.todayStr().split('-');
+    return '<b>' + Number(s[0]) + '年' + Number(s[1]) + '月' + Number(s[2]) + '日</b>' +
+      '<span>星期' + ['日', '一', '二', '三', '四', '五', '六'][d.getDay()] + '</span>';
+  }
+
   function wallHtml() {
     var st = S.getState();
     var open = {};
@@ -83,7 +91,9 @@
 
     return '' +
       '<div class="page-head">' +
-      '<div><div class="page-title">工作台</div><div class="page-sub">' + U.esc(st.settings.org) + ' · 多媒体教室运维 · ' + U.todayStr() + ' · 当前登录：' + U.esc(role.name) + (role.title && role.title !== role.name ? '（' + U.esc(role.title) + '）' : '') + '</div></div>' +
+      '<div><div class="page-title">工作台</div>' +
+      '<div class="dash-date">' + bigDateHtml() + '</div>' +
+      '<div class="page-sub">' + U.esc(st.settings.org) + ' · 多媒体教室运维 · 当前登录：' + U.esc(role.name) + (role.title && role.title !== role.name ? '（' + U.esc(role.title) + '）' : '') + '</div></div>' +
       '<div class="head-acts"><button class="btn btn-ghost" onclick="App.go(\'patrol\')">' + U.icon('check') + '巡视打卡</button>' +
       '<button class="btn btn-primary" onclick="Views.dailyLog.addToday()">' + U.icon('plus') + '填写今日日志</button></div></div>' +
 

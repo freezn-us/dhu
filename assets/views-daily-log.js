@@ -502,19 +502,19 @@
 
   function gv(id) { var el = document.getElementById(id); return el ? el.value : ''; }
   // 处理时长：步进 / 快捷设置 / 读取（0~1440 分钟）
-  function stepDuration(delta) {
-    var el = document.getElementById('f-duration');
+  function stepDuration(delta, prefix) {
+    var el = document.getElementById((prefix || 'f') + '-duration');
     if (!el) return;
     var v = parseInt(el.value, 10);
     if (isNaN(v)) v = 1;
     el.value = Math.min(1440, Math.max(0, v + delta));
   }
-  function setDuration(v) {
-    var el = document.getElementById('f-duration');
+  function setDuration(v, prefix) {
+    var el = document.getElementById((prefix || 'f') + '-duration');
     if (el) el.value = v;
   }
-  function syncDuration() {
-    var el = document.getElementById('f-duration');
+  function syncDuration(prefix) {
+    var el = document.getElementById((prefix || 'f') + '-duration');
     if (!el) return;
     var v = parseInt(el.value, 10);
     if (isNaN(v) || v < 0) el.value = 0;
@@ -1043,7 +1043,15 @@
       '<div class="fr"><label>工作内容 <b>*</b></label><textarea class="inp" id="b-task" placeholder="简要描述：现象 + 处理过程"></textarea></div>' +
       '<div class="fr"><label>快捷短语（按真实高频记录整理）</label><div class="qk-wrap" id="bQkWrap"></div>' +
         '<div class="hint">点击快捷短语可一键带入「工作内容 + 处理结果 + 故障类型」，再补填教室即可</div></div>' +
-      '<div class="fr"><label>处理结果 <b>*</b></label><input class="inp" id="b-result" placeholder="如：重启后恢复正常"></div>' +
+        '<div class="fr"><label>处理结果 <b>*</b></label><input class="inp" id="b-result" placeholder="如：重启后恢复正常"></div>' +
+      '<div class="fr"><label>处理时长</label><div class="dur-box">' +
+        '<div class="dur-step">' +
+          '<button type="button" class="dur-btn" title="减少 1 分钟" onclick="Views.dailyLog.stepDuration(-1,\'b\')">−</button>' +
+          '<input class="inp dur-inp" id="b-duration" type="number" min="0" max="1440" step="1" value="1" oninput="Views.dailyLog.syncDuration(\'b\')">' +
+          '<button type="button" class="dur-btn" title="增加 1 分钟" onclick="Views.dailyLog.stepDuration(1,\'b\')">＋</button>' +
+        '</div><span class="dur-unit">分钟</span>' +
+        '<span class="dur-quick"><button type="button" onclick="Views.dailyLog.setDuration(3,\'b\')">3</button><button type="button" onclick="Views.dailyLog.setDuration(5,\'b\')">5</button><button type="button" onclick="Views.dailyLog.setDuration(10,\'b\')">10</button></span>' +
+      '</div><div class="hint">本次批量生成的每条日志均使用此时长，默认 1 分钟</div></div>' +
       '<div class="fr"><label>责任人 <b>*</b><span class="lbl-note">单选，仅限当天当班人员</span></label><div class="owner-pick" id="b-assignee">' + ownerSingleChips(selOwner, duty, 'b-assignee', 'b-helpers') + '</div></div>' +
       '<div class="fr"><label>协助人<span class="lbl-note">多选，默认全选除责任人外的当班人员；不能与责任人重复</span></label>' +
       (function () {
@@ -1122,6 +1130,8 @@
     var assignee = pickedSingle('b-assignee') || (dutyOf(curDate)[0] || '');
     var hList = pickedOwners('b-helpers').filter(function (n) { return n !== assignee; });
     var helpersStr = hList.join('，');
+    var bDurRaw = parseInt(((document.getElementById('b-duration') || {}).value), 10);
+    var batchDuration = isNaN(bDurRaw) ? 1 : Math.min(1440, Math.max(0, bDurRaw));
     var partsItems = window.PartsEditor ? PartsEditor.read('dl-parts-batch') : [];
     if (!assignee) { U.toast('请选择责任人', 'warn'); return; }
     var ok = 0;
@@ -1131,7 +1141,7 @@
           date: curDate, period: period, stage: stage, room: room, fault: fault, symptom: symptom,
           desc: task, action: result, remark: note, partsItems: partsItems,
           assignee: assignee, helpers: helpersStr,
-          durationMin: 20, logType: 'repair',
+          durationMin: batchDuration, logType: 'repair',
           result: 'fixed', solved: true, status: 'closed'
         });
         ok++;
@@ -1174,7 +1184,7 @@
         date: curDate, period: period, stage: S.getState().settings.defaultStage || '', room: '', fault: q.f,
         desc: q.a, action: q.b,
         assignee: duty[0], helpers: duty.slice(1).join('，'),
-        durationMin: 20, logType: 'repair',
+        durationMin: 1, logType: 'repair',
         result: 'fixed', solved: true, status: 'closed'
       });
       U.closeModal();
@@ -1280,10 +1290,9 @@
         return '<div class="drawer-sec"><h4>处置流水（' + hist.length + ' 次 · 只追加不覆盖）</h4><div class="timeline">' +
           hist.slice().reverse().map(function (r) {
             var lbl = r.result === 'fixed' ? '已修复' : (r.result === 'unfixed' ? '未解决' : '待跟进');
-            var who = r.byName || r.assignee || '—';
-            var extra = (r.byUser ? ' · 账号 ' + S.esc(r.byUser) : '') +
-                        (r.bound === false && !r.migrated ? ' · 未绑定' : '') +
-                        (r.nextAssignee ? ' · 改派 ' + S.esc(r.nextAssignee) : '');
+            var who = r.byName || r.byDisplayName || r.assignee || '—';
+            // 账号（byUser）与绑定状态是审计字段，仅存 DB，不在业务详情展示
+            var extra = (r.nextAssignee ? ' · 改派 ' + S.esc(r.nextAssignee) : '');
             var pts = (r.partsItems && r.partsItems.length) ? ' · 配件 ' + S.esc(partsTextOf(r.partsItems)) : '';
             return '<div class="tl"><div class="d done"></div><div>' +
               '<div class="tt">第 ' + (r.seq || '?') + ' 次 · ' + lbl + ' · ' + S.esc(who) + extra + '</div>' +
