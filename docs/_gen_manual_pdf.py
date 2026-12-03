@@ -19,7 +19,7 @@ from reportlab.lib.utils import ImageReader
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCREENS = os.path.join(HERE, '_screens')
-OUT = os.path.join(HERE, '东华大学多媒体教室运维系统_使用手册_v2.2.2.pdf')
+OUT = os.path.join(HERE, '东华大学多媒体教室运维系统_使用手册_v2.2.3.pdf')
 
 # ================= 字体（同架构文档，复用） =================
 FONT, FONT_B = 'CJK', 'CJKB'
@@ -273,7 +273,7 @@ def make_page_rules(total):
         canvas.line(X_L, A4[1] - 22, X_R, A4[1] - 22)
         canvas.setFillColor(TEXT_CAP)
         canvas.setFont(FONT, 8.5)
-        canvas.drawRightString(X_R, 12, '东华大学多媒体教室运维系统 · 使用手册  v2.2.2')
+        canvas.drawRightString(X_R, 12, '东华大学多媒体教室运维系统 · 使用手册  v2.2.3')
         canvas.drawCentredString(X_MID, 12,
             ('第 %d 页 / 共 %d 页') % (doc.page, total))
         canvas.restoreState()
@@ -339,7 +339,7 @@ def build_cover():
     story.append(Spacer(1, 30))
     # 版本信息块
     info = [
-        ['手册版本', 'v2.2.2'],
+        ['手册版本', 'v2.2.3'],
         ['适用系统', 'Windows 7 / 10 / 11'],
         ['发布日期', time.strftime('%Y') + ' 年 ' + time.strftime('%m') + ' 月 ' + time.strftime('%d') + ' 日'],
     ]
@@ -524,7 +524,7 @@ def build_daily_workflow():
                            S['body']))
     story.append(Paragraph('如果确实需要让某位工程师修改历史日志，管理员可以在「系统管理 → 用户与权限」里给他勾选「编辑/删除全部日志（含历史）」这一项权限（按人或按用户组均可）。开启后，他在「日志查询」页就能看到历史记录的编辑按钮，可直接改删原记录。该开关默认关闭，不影响菜单可见性。',
                            S['body']))
-    story.append(Paragraph('关于"编辑"和"复制"：记录行尾蓝色的「编辑」是改原记录，改完条数不变；浅灰色的「复制」是新建一条，弹窗标题会写明"新增记录（复制自 xxx）"并提示保存后会多一条。想改原记录就直接点编辑，不用复制。所有改删都会二次确认并写入审计日志。',
+    story.append(Paragraph('关于"编辑"和"复制"：记录行尾蓝色的「编辑」是改原记录，改完条数不变；浅灰色的「复制」是新建一条，弹窗标题会写明"新增记录（复制自 xxx）"并提示保存后会多一条，标题旁还会显示该记录所属日期。想改原记录就直接点编辑，不用复制。所有改删都会二次确认并写入审计日志。',
                            S['tip']))
     return story
 
@@ -629,9 +629,9 @@ def build_reports():
     story.append(Paragraph('报表支持一键导出 Excel，也可以直接在页面里点图表下方的"导出 PDF"给领导汇报。',
                            S['tip']))
 
-    # v2.2.2 月报三口径
+    # v2.2.3 月报三口径
     story.append(Paragraph('月报统计口径（对齐东华运维月报）', S['h2']))
-    story.append(Paragraph('为了让系统报表能直接对上学院的月度运维工作汇报，v2.2.2 按以下三个口径做了校准：', S['body']))
+    story.append(Paragraph('为了让系统报表能直接对上学院的月度运维工作汇报，v2.2.3 按以下三个口径做了校准：', S['body']))
     calib = [
         ['统计项', '口径说明'],
         ['巡检班次', '只数"已完成且非系统自动补录"的巡视任务，分多媒体教室 / 机房两区呈现；自动补录和未打卡的不计入。'],
@@ -804,7 +804,7 @@ def build_story(toc_map=None):
     story.append(Spacer(1, 60))
     story.append(HRFlowable(width="60%", thickness=0.8, color=LINE))
     story.append(Spacer(1, 10))
-    story.append(Paragraph('东华大学 · 多媒体教室运维系统  v2.2.2  使用手册',
+    story.append(Paragraph('东华大学 · 多媒体教室运维系统  v2.2.3  使用手册',
                            ParagraphStyle('FTR2', fontName=FONT, fontSize=9, leading=14,
                                           textColor=TEXT_CAP, alignment=TA_CENTER, wordWrap='CJK')))
     return story
@@ -813,7 +813,7 @@ def build_story(toc_map=None):
 def main():
     meta = dict(leftMargin=24*mm, rightMargin=24*mm, topMargin=20*mm, bottomMargin=20*mm,
                 title='东华大学多媒体教室运维系统 · 使用手册',
-                author='东华大学', subject='多媒体教室运维系统使用手册 v2.2.2')
+                author='东华大学', subject='多媒体教室运维系统使用手册 v2.2.3')
 
     buf1 = io.BytesIO()
     d1 = ManualDoc(buf1, **meta)
