@@ -19,7 +19,7 @@ from reportlab.lib.utils import ImageReader
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCREENS = os.path.join(HERE, '_screens')
-OUT = os.path.join(HERE, '东华大学多媒体教室运维系统_使用手册_v2.2.4.pdf')
+OUT = os.path.join(HERE, '东华大学多媒体教室运维系统_使用手册_v2.2.5.pdf')
 
 # ================= 字体（同架构文档，复用） =================
 FONT, FONT_B = 'CJK', 'CJKB'
@@ -273,7 +273,7 @@ def make_page_rules(total):
         canvas.line(X_L, A4[1] - 22, X_R, A4[1] - 22)
         canvas.setFillColor(TEXT_CAP)
         canvas.setFont(FONT, 8.5)
-        canvas.drawRightString(X_R, 12, '东华大学多媒体教室运维系统 · 使用手册  v2.2.4')
+        canvas.drawRightString(X_R, 12, '东华大学多媒体教室运维系统 · 使用手册  v2.2.5')
         canvas.drawCentredString(X_MID, 12,
             ('第 %d 页 / 共 %d 页') % (doc.page, total))
         canvas.restoreState()
@@ -339,7 +339,7 @@ def build_cover():
     story.append(Spacer(1, 30))
     # 版本信息块
     info = [
-        ['手册版本', 'v2.2.4'],
+        ['手册版本', 'v2.2.5'],
         ['适用系统', 'Windows 7 / 10 / 11'],
         ['发布日期', time.strftime('%Y') + ' 年 ' + time.strftime('%m') + ' 月 ' + time.strftime('%d') + ' 日'],
     ]
@@ -633,9 +633,9 @@ def build_reports():
     story.append(Paragraph('报表支持一键导出 Excel，也可以直接在页面里点图表下方的"导出 PDF"给领导汇报。',
                            S['tip']))
 
-    # v2.2.4 月报三口径
+    # v2.2.5 月报三口径
     story.append(Paragraph('月报统计口径（对齐东华运维月报）', S['h2']))
-    story.append(Paragraph('为了让系统报表能直接对上学院的月度运维工作汇报，v2.2.4 按以下三个口径做了校准：', S['body']))
+    story.append(Paragraph('为了让系统报表能直接对上学院的月度运维工作汇报，v2.2.5 按以下三个口径做了校准：', S['body']))
     calib = [
         ['统计项', '口径说明'],
         ['巡检班次', '只数"已完成且非系统自动补录"的巡视任务，分多媒体教室 / 机房两区呈现；自动补录和未打卡的不计入。'],
@@ -758,6 +758,8 @@ def build_faq():
          '可以。管理员在「知识库」页面可以新增、编辑、删除任意条目；系统内置条目也可以编辑或删除。被工单引用过的条目删除后，工单上的引用记录仍保留，但条目不再出现在推荐列表中。'),
         ('导出的 PDF 报告里的文字能复制吗？',
          '能。统计报告由服务器直接生成矢量 PDF，文字可以被选中、复制和搜索，放大不失真，体积通常只有几百 KB，分页也不会把表格行切断；如果服务器生成失败，系统会自动回退为原来的本地导出方式。'),
+        ('双击桌面图标打开系统，窗口用着用着自己关了怎么办？',
+         '桌面启动器从 v2.2.5 起已默认关闭浏览器硬件加速（GPU 加速），以规避 Edge / Chrome 个别版本图形渲染进程崩溃导致的窗口闪退。如果仍遇到窗口自动关闭：先确认用的是安装包内的 DHU-Ops-Launcher.exe 启动；再检查浏览器是否为最新版本；也可以在浏览器地址栏输入 http://127.0.0.1:8420/ 直接用普通窗口访问，绕开应用窗口模式。'),
     ]
     for q, a in faqs:
         story.append(Paragraph('Q：' + q, ParagraphStyle('FQ', fontName=FONT_B, fontSize=11, leading=18,
@@ -808,7 +810,7 @@ def build_story(toc_map=None):
     story.append(Spacer(1, 60))
     story.append(HRFlowable(width="60%", thickness=0.8, color=LINE))
     story.append(Spacer(1, 10))
-    story.append(Paragraph('东华大学 · 多媒体教室运维系统  v2.2.4  使用手册',
+    story.append(Paragraph('东华大学 · 多媒体教室运维系统  v2.2.5  使用手册',
                            ParagraphStyle('FTR2', fontName=FONT, fontSize=9, leading=14,
                                           textColor=TEXT_CAP, alignment=TA_CENTER, wordWrap='CJK')))
     return story
@@ -817,7 +819,7 @@ def build_story(toc_map=None):
 def main():
     meta = dict(leftMargin=24*mm, rightMargin=24*mm, topMargin=20*mm, bottomMargin=20*mm,
                 title='东华大学多媒体教室运维系统 · 使用手册',
-                author='东华大学', subject='多媒体教室运维系统使用手册 v2.2.4')
+                author='东华大学', subject='多媒体教室运维系统使用手册 v2.2.5')
 
     buf1 = io.BytesIO()
     d1 = ManualDoc(buf1, **meta)

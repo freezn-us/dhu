@@ -23,6 +23,9 @@ TASK_NAME = 'DHU-Ops-Server'
 SERVER_EXE = 'dhu-ops-server.exe'
 DEFAULT_PORT = 8420
 NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
+# 禁用 GPU 硬件加速：规避 Edge/Chrome 的 ANGLE 渲染进程崩溃导致应用窗口闪退。
+# 仅影响本系统启动的浏览器窗口，不改用户浏览器的全局设置。
+BROWSER_FLAGS = ['--disable-gpu', '--disable-gpu-compositing']
 
 
 def base_dir():
@@ -110,8 +113,8 @@ def open_page(url):
     exes = browser_candidates()
     if exes:
         try:
-            subprocess.Popen([exes[0], '--app=' + url], close_fds=True)
-            return '应用窗口（%s）' % os.path.basename(exes[0])
+            subprocess.Popen([exes[0]] + BROWSER_FLAGS + ['--app=' + url], close_fds=True)
+            return '应用窗口（%s，已禁用GPU加速）' % os.path.basename(exes[0])
         except Exception:
             pass
     webbrowser.open(url)
