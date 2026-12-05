@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""从 server.py 生成 docs/api.md（AST 静态解析，不导入/不执行 server 代码）。
+r"""从 server.py 生成 docs/api.md（AST 静态解析，不导入/不执行 server 代码）。
 
 为什么用 AST 而不是 import server：
   1. server.py 在模块级 import license_key（依赖 cryptography），环境缺包就跑不了；

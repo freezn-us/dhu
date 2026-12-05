@@ -1,11 +1,11 @@
 # 东华大学多媒体教室运维系统
 
-面向东华大学松江校区多媒体教室的运维管理平台：报修受理、工作日志填报、巡视打卡、教室/设备档案、统计报表。
+面向东华大学松江校区多媒体教室的运维管理平台：报修受理、工作日志填报、巡视打卡、教室/设备档案、排课查询、统计报表。
 
-- **当前版本**：v1.5.4（2026-11-21：新增排课查询、通用授权、教室筛选与 PyMuPDF 瘦身；见 [version.json](version.json)；上一版 v1.5.3）
+- **当前版本**：v2.2.6（2026-12-03：修复 Edge 应用窗口闪退——启动器改 Chrome 优先；见 [version.json](version.json)）
 - **架构**：Flask + SQLite 后端（`server.py`）+ 原生 JS 单页前端（`assets/`），PyInstaller 打包为 Windows 安装包
 - **数据规模**：253 间教室（一教 89 / 二教 92 / 四教 32 / 化工楼 18 / 中南楼 16 / 机房 6）
-- **交付形态**：单机或局域网部署，含 RSA 授权与桌面启动器，双击图标即用
+- **交付形态**：单机或局域网部署，含 RSA 授权（通用 + 机器码双轨）、自签名代码签名、桌面启动器，双击图标即用
 
 > ⚠️ 本系统**不是纯前端应用**。前端所有数据读写都走 `/api/*` 接口（登录、状态、报表、审计），
 > 必须先启动 `server.py`，直接双击 `index.html` 会停在登录页且无法取到数据。
@@ -76,11 +76,11 @@ python server.py
 
 三层：**用户 → 用户组 → 权限点**。
 
-- 12 个可勾选权限点（`server.py` 的 `PERMISSIONS`），与左侧菜单一一对应
+- 13 个可勾选权限点（`server.py` 的 `PERMISSIONS`），大多与左侧菜单一一对应；其中 `log-all-edit`（编辑/删除全部日志）不对应菜单，是纯功能开关
 - `user-manage`、`audit` 两页不进勾选列表，**仅管理员可见**
 - 密码 PBKDF2-HMAC-SHA256（20 万次迭代）+ salt 存 `users` 表，会话 token 存 `sessions` 表（24 小时过期，旧哈希登录时自动升级）
-- 首次安装生成随机 12 位管理员初始密码（`初始管理员密码.txt`），`must_change_pwd=1`，改密前仅 `/api/me`、`/api/change-password`、`/api/logout` 等身份接口可用；密码至少 10 位、不得与登录名相同；管理员重置他人密码后强制其重新改密并删除其旧会话；离线可用 `server.exe --reset-admin` 重置
-- 日志改删权限：普通用户可编辑/删除**当天**任意日志，历史日期只读
+- 首次安装生成随机 12 位管理员初始密码（`初始管理员密码.txt`），`must_change_pwd=1`，改密前仅 `/api/me`、`/api/change-password`、`/api/logout` 等身份接口可用；密码至少 **6 位**（v2.2.1 起，原 10 位收敛）、不得与登录名相同；管理员重置他人密码后强制其重新改密并删除其旧会话；离线可用 `server.exe --reset-admin` 重置
+- 日志改删权限：普通用户可编辑/删除**当天**任意日志，历史日期只读；权限点 `log-all-edit`（v2.2.2 新增）开启后可编辑/删除**全部**日志（含历史），巡检记录不受此开关影响仍锁定
 - **服务端权限校验（v1.5.1 起）**：权限点不再只控制菜单显隐。`/api/state` 按「本次提交中发生变化的顶层域」检查权限点（映射见 `STATE_FIELD_PERMS`），越权返回 **403** 并附 `denied` 列表，且不写库；管理员恒放行，首次写入（空库）放行，未改动字段原样提交不受影响。六个报表 JSON 接口与 `/api/report/pdf` 需 `reports` 权限；CSV 导出需 `data`/`tickets`/`reports` 之一；审计上报按类别校验权限（页面访问全员、登录/用户/系统仅管理员）
   > 权限点是**页面级**而非行级：`/api/state` GET 仍返回全量业务数据
 
@@ -88,13 +88,17 @@ python server.py
 
 - 客户端内嵌 RSA 公钥（`license_key.py`），厂商用私钥签发，改任意字段即签名失效
 - 正式授权与机器码绑定（Windows MachineGuid + MAC + 主机名，取 16 位十六进制）
-- **通用授权**：打包时自动签发 `machine="*"` 的授权，安装器仅在数据目录没有 `license.json` 时复制；
-  到期日 = 打包日期 + 1 年，换机器、重装、清空数据都不会续期；到期后凭机器码签发正式授权覆盖
+- **通用授权（双轨之一）**：打包时按 `release_license.json` 自动签发 `machine="*"` 授权，
+  **到期日 = 打包日期 + 7 个月**（`build_release.ps1` 的 `AddMonths(7)`，注释里的"+1 年"是旧口径）；
+  安装器仅在数据目录没有 `license.json` 时复制，换机器、重装、清空数据都不会续期
+- **内置兜底（v2.1.3 起）**：exe 内嵌通用授权，数据目录授权缺失时自动回退（`server.py:1054`），
+  开箱即用；到期后凭机器码签发正式授权覆盖
 - **用户数上限**：通用授权 `max_users=20`，创建/启用账号达到上限时返回 403
-- 打包版没有授权文件时**不再自动生成 30 天试用**，进入只读并提示导入授权；源码/测试模式仍可生成 30 天试用
+- **试用**：仅源码/测试模式自动生成 30 天试用；打包版（frozen）不再自动试用（`DHU_OPS_ALLOW_TRIAL=0` 可禁）
 - 到期后 7 天宽限期**只读**，超期禁止登录；有防系统时间回拨检测
-- **厂商私钥不在本目录**：已移出到项目同级 `../dhu-keys/license_private.pem`，
-  避免随项目打包分发而泄露。内嵌同一把私钥的 `DHU-License-Maker.exe` 一并移出。
+- 授权直达页 `/license`；基础配置与锁屏页均可选择文件导入（自动去 BOM）
+- **厂商私钥不在本目录**：位于项目同级 `../dhu-keys/license_private.pem`，
+  内嵌同一把私钥的 `DHU-License-Maker.exe` 也在 `dhu-keys\`。
   客户端只需公钥，运行系统不需要私钥目录。
 
 签发授权：
@@ -102,16 +106,15 @@ python server.py
 ```bash
 # 正式授权：绑定客户机器码
 python tools/make_license.py --org "东华大学" --machine A1B2-C3D4-E5F6-7890 --days 365
-# 通用授权：不绑机器，到期日固定（打包脚本会自动生成）
-python tools/make_license.py --org "东华大学" --machine "*" --expires 2027-11-21 --users 20
+# 通用授权：不绑机器，到期日固定（打包脚本会自动生成，通常无需手工执行）
+python tools/make_license.py --org "东华大学" --machine "*" --expires 2027-05-01 --users 20
 ```
 
-打包前在 `release_license.json` 里确认 `org / edition / max_users`；`build_release.ps1`
-会按构建日期 +1 年签发通用授权，并作为安装程序必填资源打入。已有 `license.json`
-的升级安装不会被覆盖。
-
-> ⚠️ 不要运行 `tools/_gen_keys.py` 重新生成密钥——那会作废所有已签发授权，
-> 并需同步替换 `license_key.py` 内嵌公钥后重新发布。该脚本已加确认开关，默认拒绝执行。
+> ⚠️ **通用授权的商业口径（2026-12-04 确认）**：通用包内嵌授权意味着任何拿到安装包的人
+> 可在任意机器免签发运行至到期日。定位为**校内普惠部署**（客户是单一甲方东华大学），
+> 不追求防拷贝；正式签约扩容（>20 用户/超 7 个月）时再按机器码签发覆盖。
+> `release_license.json` 进 git 是有意的（它不含密钥材料，只是签发参数模板）。
+> 若日后需要防盗版能力，改回"安装必须导入机器码授权"并删掉内置兜底即可。
 
 ## 六、数据存储
 
@@ -142,20 +145,33 @@ SQLite（开发默认 `data/dhu_ops.db`，打包后落 `%ProgramData%\DHU-Ops\`�
 ## 八、发布打包
 
 ```powershell
+# 全量包（server + launcher + setup + 一键安装包 zip）
 powershell -NoProfile -ExecutionPolicy Bypass -File build_release.ps1 -Notes "本次变更说明"
+
+# 增量升级包：只重建服务端 exe，不重打 Setup/Launcher，适合日常迭代
+powershell -NoProfile -ExecutionPolicy Bypass -File build_update.ps1 -Notes "本次变更说明"
+# 客户侧用「一键升级.bat」(upgrade.ps1) 应用增量包，升级前自动备份旧版本
 ```
 
 版本号来源是**根目录 `version.json`**（末位自动 +1，`-Version` 可指定），脚本同步写 `assets/version.json` 与 `assets/version.js`。
+脚本已自动使用 `.build-venv\Scripts\python.exe`，无需手动前置 PATH；缺 `release_license.json`（org/edition/max_users）会直接中止。
+
+流水线内置：前端压缩与产物校验（`tools/minify_assets.py`，rjsmin/rcssmin）、exe 版本资源（`tools/make_version_info.py`）、
+**自签名代码签名**（`tools/sign_exes.ps1`，证书在 `codesign\`，缺失则跳过）、通用授权签发（见 §五）。
 
 产物：
 
-- `releases/东华大学多媒体教室运维系统_v<版本>_一键安装包.zip`
-- `releases/v<版本>/`：`dhu-ops-server.exe`、`DHU-Ops-Launcher.exe`、`DHU-Ops-Setup.exe`、`rollback.ps1`、`version.json`
+- `releases/东华大学多媒体教室运维系统_v<版本>_一键安装包.zip`（根目录同步一份并刷新「_一键安装包.zip」别名）
+- `releases/v<版本>/`：`dhu-ops-server.exe`、`DHU-Ops-Launcher.exe`、`DHU-Ops-Setup.exe`、`rollback.ps1`、`version.json`、`release_license.json`、`assets-manifest.json`、`DHU-Ops-CodeSign.cer`（公钥证书，客户信任链用）
 - `releases/releases.json` 追加版本记录
 
 安装后可在**安装目录**下用「版本回滚.bat」按版本号回滚，回滚前会自动备份当前版本。
 
-已知无害提示：`hook-cryptography: failed to determine whether cryptography is using OpenSSL >= 3.0.0`，脚本 exit 0 即可忽略。
+> ⚠️ **安装包归档策略（2026-12-04 起）**：beta 包的 zip **不保留**（releases.json 留记录即可）；
+> 正式版只保留**最近 3 个**（当前 v2.2.4 / v2.2.5 / v2.2.6）+ 根目录「_一键安装包.zip」最新别名。
+> 更早版本随时可用 `build_release.ps1 -Version x.y.z` 重建（git 里有完整源码）。
+
+已知无害提示：`hook-cryptography: cryptography does not seem to be using dynamically linked OpenSSL`，脚本 exit 0 即可忽略。
 
 ## 九、测试
 

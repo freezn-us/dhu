@@ -55,7 +55,7 @@ $Copyright = '© 2026 东华大学信息中心 版权所有'
 $PyExe = Join-Path $Root '.build-venv\Scripts\python.exe'
 if (-not (Test-Path $PyExe)) { $PyExe = 'python' }
 
-# ---------- 1.5 生成通用授权（打包日 +1 年，换机/重装不会续期） ----------
+# ---------- 1.5 生成通用授权（打包日 +7 个月，换机/重装不会续期） ----------
 $LicCfgPath = Join-Path $Root 'release_license.json'
 if (-not (Test-Path $LicCfgPath)) { throw '缺少 release_license.json，已中止打包' }
 $LicCfg = Get-Content $LicCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json

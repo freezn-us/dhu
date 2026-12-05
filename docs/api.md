@@ -1,6 +1,6 @@
 # API 接口文档
 
-> 由 `docs/_gen_api_md.py` 对 `server.py` 做 AST 静态解析生成，代码基线 v1.5.2。
+> 由 `docs/_gen_api_md.py` 对 `server.py` 做 AST 静态解析生成，代码基线 v2.2.6。
 > 重新生成：`python docs/_gen_api_md.py`（不导入 server，无建库副作用）
 
 ## 调用约定
@@ -59,6 +59,7 @@
 | `/api/permissions` | GET | 登录用户 | — |
 | `/api/users` | GET,POST | 管理员 | — |
 | `/api/users/<name>` | DELETE,PUT | 管理员 | — |
+| `/api/users/<name>/engineer` | PUT | 登录用户 | 管理员把登录账号绑定到「工程师名单」里的真实姓名。 |
 | `/api/users/<name>/groups` | PUT | 管理员 | — |
 | `/api/users/<name>/permissions` | PUT | 管理员 | — |
 
@@ -73,11 +74,10 @@
 
 | 路径 | 方法 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| `/api/schedule/day` | GET | 登录用户 | — |
-| `/api/schedule/day` | DELETE | 权限：settings | — |
+| `/api/schedule/day` | DELETE,GET | 登录用户 | — |
 | `/api/schedule/days` | GET | 登录用户 | — |
-| `/api/schedule/import` | POST | 权限：settings | — |
-| `/api/schedule/preview` | POST | 权限：settings | — |
+| `/api/schedule/import` | POST | 登录用户 | — |
+| `/api/schedule/preview` | POST | 登录用户 | — |
 | `/api/schedule/source` | GET | 登录用户 | — |
 
 ## 统计报表
@@ -87,6 +87,8 @@
 | `/api/report/compare` | GET | 权限：reports | 两个时间段的关键指标对比。from/to 为主区间，from2/to2 为对比区间（可选）。 |
 | `/api/report/device/summary` | GET | 权限：reports | 设备台账概览：状态分布、保修预警、按类别。 |
 | `/api/report/device/warranty` | GET | 权限：reports | 保修预警列表（按到期时间升序）。 |
+| `/api/report/parts` | GET | 权限：reports | — |
+| `/api/report/parts.csv` | GET | 权限：reports | — |
 | `/api/report/patrol` | GET | 权限：reports | 巡视统计：完成率、异常 TOP、参与人、异常 vs 工单关联。 |
 | `/api/report/pdf` | POST | 权限：reports | — |
 | `/api/report/summary` | GET | 权限：reports | 核心汇总：总量、状态分布、故障 TOP、楼栋、工程师工作量、时效指标。 |
@@ -98,7 +100,15 @@
 | --- | --- | --- | --- |
 | `/<path:path>` | GET | 无需登录 | — |
 | `/api/change-password` | POST | 登录用户 | 首次登录/主动修改密码：校验原密码与新密码策略，成功后清除强制改密标记。 |
+| `/api/daily-acks` | GET | 登录用户 | — |
+| `/api/daily-acks/ack` | POST | 权限：daily-log | — |
+| `/api/daily-acks/bindings` | GET | 登录用户 | — |
+| `/api/daily-acks/late` | POST | 登录用户 | — |
+| `/api/daily-acks/stats` | GET | 登录用户 | — |
+| `/api/tickets/<no>/handling` | POST | 权限：daily-log/log-entry/tickets | 原子追加处置流水：状态变更、流水、rev、mart 同步在同一事务内完成。 |
+| `/index.html` | GET | 无需登录 | — |
+| `/license` | GET | 无需登录 | 授权信息直达页：本机打开可匿名查看；其他设备需登录管理员后才显示完整信息。 |
 
 ---
 
-共 39 个接口。
+共 49 个接口。
