@@ -68,11 +68,16 @@ BASE_STATE = {
     'createdAt': '2026-11-15T09:00:00',
     'tickets': [{'no': 'WL-20261115-01', 'desc': '原始日志'}],
     'patrols': [{'id': 'p1', 'done': False}],
-    'assets': [{'id': 'a1', 'name': '投影仪'}],
-    'kb': [{'id': 'k1', 'title': '开机无信号'}],
+    'assets': {'devices': [{'id': 'a1', 'name': '投影仪'},
+                           {'id': 'a2', 'name': '中控'},
+                           {'id': 'a3', 'name': '话筒'}]},
+    'kb': {'articles': [{'id': 'k1', 'title': '开机无信号'}]},
     'settings': {'engineers': [{'name': '张工'}, {'name': '李工'},
                                {'name': '王工'}, {'name': '赵工'},
-                               {'name': '钱工'}], 'rooms': []},
+                               {'name': '钱工'}],
+                 'rooms': [{'no': 'R1', 'building': '一教'},
+                           {'no': 'R2', 'building': '一教'},
+                           {'no': 'R3', 'building': '二教'}]},
 }
 
 env = os.environ.copy()
@@ -136,6 +141,29 @@ try:
         st['baseRev'] = st.get('rev', 0)
         return req('/api/state', token=token, data=st)
 
+    def post_as_scoped(token, mutate=None):
+        code, st = req('/api/state', token=token)
+        if code != 200:
+            return code, st
+        if mutate:
+            mutate(st)
+        st['baseRev'] = st.get('rev', 0)
+        return req('/api/state', token=token, data=st)
+
+    # --- 读取投影：服务端不能仅靠前端菜单隐藏保护原始业务数据 ---
+    code, d = req('/api/state', token=tokens['viewer'])
+    check('reports 用户读取状态成功', code == 200, code)
+    check('reports 用户不可读取原始日志/巡视/资产/知识库',
+          all(k not in d for k in ('tickets', 'patrols', 'assets', 'kb'))
+          and isinstance(d.get('settings'), dict) and d.get('__scoped') is True, d)
+    code, d = req('/api/state', token=tokens['nobody'])
+    check('零权限用户不获得任何业务域',
+          code == 200 and all(k not in d for k in ('tickets', 'patrols', 'assets', 'kb', 'settings'))
+          and d.get('__scoped') is True, d)
+    code, d = req('/api/state', token=admin)
+    check('管理员仍获得完整状态', code == 200 and isinstance(d.get('tickets'), list)
+          and '__scoped' not in d, d)
+
     def set_desc(v):
         def _m(st):
             st['tickets'][0]['desc'] = v
@@ -150,9 +178,9 @@ try:
     def admin_mutate(st):
         st['tickets'][0]['desc'] = '管理员改动'
         st['settings']['note'] = 'admin'
-        st['kb'][0]['title'] = '管理员改的知识库'
+        st['kb']['articles'][0]['title'] = '管理员改的知识库'
         st['patrols'][0]['done'] = True
-        st['assets'][0]['name'] = '管理员改的设备'
+        st['assets']['devices'][0]['name'] = '管理员改的设备'
     code, d = post_as(admin, admin_mutate)
     check('管理员可修改全部域', code == 200, d)
 
@@ -185,11 +213,47 @@ try:
           and d.get('denied') == ['基础配置'], d.get('denied') if isinstance(d, dict) else d)
     check('混合改动未写库', current()['tickets'][0]['desc'] != '同时改', '')
 
-    code, d = post_as(tokens['keeper'], set_setting('配置员正常修改'))
-    check('settings 用户改 settings 放行', code == 200, d)
+    code, d = post_as_scoped(tokens['keeper'], set_setting('配置员正常修改'))
+    check('settings 用户使用受限状态改 settings 放行', code == 200, d)
+
+    before = current()
+    def clear_keeper_hidden(st):
+        st['tickets'] = []
+        st['patrols'] = []
+        st['kb'] = {'articles': []}
+        st['settings']['note'] = '受限写回保护'
+    code, d = post_as_scoped(tokens['keeper'], clear_keeper_hidden)
+    after = current()
+    check('受限写回时客户端伪造的空隐藏域不会误删数据', code == 200
+          and after.get('tickets') == before.get('tickets')
+          and after.get('patrols') == before.get('patrols')
+          and after.get('kb') == before.get('kb'), d)
+
+    before = current()
+    def kb_scoped_edit(st):
+        st['tickets'] = []
+        st['patrols'] = []
+        st['assets'] = {'devices': []}
+        st['kb']['articles'][0]['title'] = '知识库正常修改'
+    code, d = post_as_scoped(tokens['kbp'], kb_scoped_edit)
+    after = current()
+    check('kb 用户受限写回保留隐藏资产并保存知识库', code == 200
+          and after.get('assets') == before.get('assets')
+          and after['kb']['articles'][0]['title'] == '知识库正常修改', d)
+
+    # 冲突响应同样只能包含当前用户可读取的投影。
+    code, stale = req('/api/state', token=tokens['keeper'])
+    code, d = post_as(admin, set_setting('制造版本冲突'))
+    check('冲突准备：管理员推进版本', code == 200, d)
+    stale['settings']['note'] = '过期写入'
+    stale['baseRev'] = stale.get('rev', 0)
+    code, d = req('/api/state', token=tokens['keeper'], data=stale)
+    check('受限用户 409 响应不泄露隐藏域', code == 409 and isinstance(d, dict)
+          and isinstance(d.get('state'), dict)
+          and all(k not in d['state'] for k in ('tickets', 'patrols', 'kb')), d)
 
     def set_kb(st):
-        st['kb'][0]['title'] = '越权改知识库'
+        st['kb']['articles'][0]['title'] = '越权改知识库'
     code, d = post_as(tokens['keeper'], set_kb)
     check('settings 用户改 kb 被 403', code == 403 and isinstance(d, dict)
           and '知识库' in d.get('denied', []), d)
@@ -247,6 +311,45 @@ try:
     code, d = req('/api/audit', token=tokens['writer'], method='POST',
                   data={'category': '知识库', 'action': '伪造知识库审计'})
     check('daily-log 用户伪造知识库审计被 403', code == 403, code)
+
+    # --- 批量删除：整体保存接口与专用接口都必须做服务端管理员校验 ---
+    before = current()
+    code, d = post_as(tokens['keeper'], lambda st: st['settings'].update({'rooms': []}))
+    check('普通用户通过整体状态清空教室被 403', code == 403, d)
+    check('越权清空教室未落库', current()['settings']['rooms'] == before['settings']['rooms'])
+    code, d = post_as(tokens['keeper'], lambda st: st['assets'].update({'devices': []}))
+    check('普通用户通过整体状态清空设备被 403', code == 403, d)
+    check('越权清空设备未落库', current()['assets'] == before['assets'])
+    code, d = req('/api/assets/bulk-delete', token=tokens['keeper'], method='POST',
+                  data={'target': 'rooms', 'ids': None})
+    check('普通用户调用批量删除专用接口被 403', code == 403, d)
+
+    business_before = current()
+    room_nos = [r['no'] for r in business_before['settings']['rooms'][:2]]
+    device_ids = [x['id'] for x in business_before['assets']['devices'][:2]]
+    code, d = req('/api/assets/bulk-delete', token=admin, method='POST',
+                  data={'target': 'rooms', 'ids': room_nos})
+    after = current()
+    check('管理员删除本页教室真实落库', code == 200 and d.get('deleted') == len(room_nos)
+          and [r['no'] for r in after['settings']['rooms']]
+          == [r['no'] for r in business_before['settings']['rooms'][2:]], d)
+    code, d = req('/api/assets/bulk-delete', token=admin, method='POST',
+                  data={'target': 'devices', 'ids': device_ids})
+    after = current()
+    check('管理员删除本页设备真实落库', code == 200 and d.get('deleted') == len(device_ids)
+          and [x['id'] for x in after['assets']['devices']]
+          == [x['id'] for x in business_before['assets']['devices'][2:]], d)
+    code, d = req('/api/assets/bulk-delete', token=admin, method='POST',
+                  data={'target': 'rooms', 'ids': None})
+    check('管理员可清空剩余教室', code == 200 and d.get('deleted') == 1
+          and current()['settings']['rooms'] == [], d)
+    code, d = req('/api/assets/bulk-delete', token=admin, method='POST',
+                  data={'target': 'devices', 'ids': None})
+    after = current()
+    check('管理员可清空剩余设备且不影响日志和知识库', code == 200 and d.get('deleted') == 1
+          and after['assets']['devices'] == []
+          and after['tickets'] == business_before['tickets']
+          and after['kb'] == business_before['kb'], d)
 
 finally:
     proc.terminate()

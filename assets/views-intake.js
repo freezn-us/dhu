@@ -116,7 +116,7 @@
       '<div class="hint">描述越具体，工程师越能判断要带的工具和备件</div></div>' +
 
       '<div class="field"><label>阶段</label><select class="input" id="i-stage">' + stageOptions() + '</select>' +
-      '<div class="hint">用于日志查询的类型筛选与统计报表的阶段筛选，可在「基础配置 → 日志类型」统一维护</div></div>' +
+      '<div class="hint">用于日志查询的类型筛选与统计报表的阶段筛选，可在「基础配置 → 阶段」统一维护</div></div>' +
 
       '<div class="row-2"><div class="field"><label>设备类别</label><input class="input" id="i-device" list="device-list" placeholder="如 投影仪 / 中控 / 无线麦">' +
       '<datalist id="device-list"><option value="投影仪"><option value="中控/讲台电脑"><option value="扩音设备"><option value="网络/云桌面"><option value="线材/外设"><option value="实物展台"></datalist></div>' +

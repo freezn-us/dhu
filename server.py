@@ -488,6 +488,12 @@ def init_db():
         'CREATE INDEX IF NOT EXISTS idx_pum_room ON part_usage_mart(room)',
     ]:
         c.execute(idx_sql)
+    # 月报改造：新增规范化表和现有表的新增字段（幂等；恢复旧备份后也会自动补齐）
+    try:
+        import monthly_report
+        monthly_report.ensure_schema(conn)
+    except Exception as e:
+        log.warning('月报表结构初始化失败：%s', e)
     conn.commit()
     conn.close()
 
@@ -638,13 +644,16 @@ def _sync_mart_table(c, table, cols, rows):
     return len(changed), len(stale)
 
 
-def mart_sync(conn, state_obj):
-    """把前端传上来的完整 state 对象增量同步到 mart 表，返回各表 (写入, 删除) 统计。"""
+def mart_sync(conn, state_obj, changed_fields=None):
+    """增量同步 mart；changed_fields 缺省为全量回填，否则只处理实际变化域。"""
     now = _now_iso()
     c = conn.cursor()
     stats = {}
+    sync_all = changed_fields is None
+    fields = set(changed_fields or [])
     # 1) tickets
-    tickets = state_obj.get('tickets') if isinstance(state_obj, dict) else None
+    tickets = (state_obj.get('tickets') if isinstance(state_obj, dict) else None) \
+        if sync_all or 'tickets' in fields else None
     if isinstance(tickets, list):
         rows = []
         for t in tickets:
@@ -661,7 +670,8 @@ def mart_sync(conn, state_obj):
             ))
         stats['tickets'] = _sync_mart_table(c, 'tickets_mart', TICKETS_MART_COLS, rows)
     # 2) patrols
-    patrols = state_obj.get('patrols') if isinstance(state_obj, dict) else None
+    patrols = (state_obj.get('patrols') if isinstance(state_obj, dict) else None) \
+        if sync_all or 'patrols' in fields else None
     if isinstance(patrols, list):
         rows = []
         for p in patrols:
@@ -677,7 +687,8 @@ def mart_sync(conn, state_obj):
             ))
         stats['patrols'] = _sync_mart_table(c, 'patrols_mart', PATROLS_MART_COLS, rows)
     # 3) devices
-    assets = state_obj.get('assets') if isinstance(state_obj, dict) else None
+    assets = (state_obj.get('assets') if isinstance(state_obj, dict) else None) \
+        if sync_all or 'assets' in fields else None
     devices = assets.get('devices') if isinstance(assets, dict) else None
     if isinstance(devices, list):
         rows = []
@@ -688,28 +699,29 @@ def mart_sync(conn, state_obj):
                 d.get('repairCount') or 0, d.get('status', ''), d.get('note', ''), d.get('createdAt', ''), now,
             ))
         stats['devices'] = _sync_mart_table(c, 'devices_mart', DEVICES_MART_COLS, rows)
-    # 4) 配件消耗：把每条工单的 partsItems[] 展开成独立明细行，与 state 同一事务
-    parts_rows = []
-    if isinstance(tickets, list):
-        for t in tickets:
-            if not isinstance(t, dict):
-                continue
-            items = t.get('partsItems')
-            if not isinstance(items, list):
-                continue
-            no = str(t.get('no') or '')
-            for idx, p in enumerate(items[:20], 1):
-                if not isinstance(p, dict):
+    # 4) 配件消耗随 tickets 同步；其他域变化时不得读取或清空配件表。
+    if sync_all or 'tickets' in fields:
+        parts_rows = []
+        if isinstance(tickets, list):
+            for t in tickets:
+                if not isinstance(t, dict):
                     continue
-                parts_rows.append((
-                    '%s#%d' % (no, idx), no,
-                    str(p.get('name') or ''), _safe_int(p.get('qty')),
-                    str(p.get('unit') or ''), 1 if p.get('custom') else 0,
-                    str(t.get('createdAt') or '')[:10], t.get('room') or '',
-                    t.get('building') or '', t.get('assignee') or '',
-                    t.get('fault') or '', t.get('stage') or '', now,
-                ))
-    stats['parts'] = _sync_mart_table(c, 'part_usage_mart', PART_USAGE_MART_COLS, parts_rows)
+                items = t.get('partsItems')
+                if not isinstance(items, list):
+                    continue
+                no = str(t.get('no') or '')
+                for idx, p in enumerate(items[:20], 1):
+                    if not isinstance(p, dict):
+                        continue
+                    parts_rows.append((
+                        '%s#%d' % (no, idx), no,
+                        str(p.get('name') or ''), _safe_int(p.get('qty')),
+                        str(p.get('unit') or ''), 1 if p.get('custom') else 0,
+                        str(t.get('createdAt') or '')[:10], t.get('room') or '',
+                        t.get('building') or '', t.get('assignee') or '',
+                        t.get('fault') or '', t.get('stage') or '', now,
+                    ))
+        stats['parts'] = _sync_mart_table(c, 'part_usage_mart', PART_USAGE_MART_COLS, parts_rows)
     # 记录 mart 最后一次同步时间，便于诊断
     c.execute('INSERT OR REPLACE INTO state_meta VALUES (?,?,?)', ('mart_synced_at', now, now))
     # 事务由调用方统一提交：state JSON 与 mart 表必须同成同败
@@ -771,6 +783,11 @@ PERMISSIONS = [
     {'key': 'data', 'name': '导入 / 导出'},
     {'key': 'settings', 'name': '基础配置'},
     {'key': 'help', 'name': '使用说明'},
+    # 月报编制权限：生成 / 编辑 / 审核 / 导出分离（改造清单 5.6）
+    {'key': 'monthly_report_generate', 'name': '月报生成'},
+    {'key': 'monthly_report_edit', 'name': '月报人工补充'},
+    {'key': 'monthly_report_approve', 'name': '月报审核发布'},
+    {'key': 'monthly_report_export', 'name': '月报导出'},
 ]
 PERMISSION_KEYS = [p['key'] for p in PERMISSIONS]
 PERMISSION_NAMES = dict((p['key'], p['name']) for p in PERMISSIONS)
@@ -790,6 +807,40 @@ STATE_FIELD_LABELS = {
     'tickets': '工作日志', 'patrols': '巡视管理', 'assets': '教室/设备档案',
     'settings': '基础配置', 'kb': '知识库',
 }
+
+# 读取投影与写入权限分开定义：报表只能读服务端聚合结果，不能借此下载原始日志；
+# data 本身包含完整备份/导出能力，因此允许读取全部业务域。settings 是各页面共享字典，
+# 任意有效菜单权限均可读取；零权限账号不返回业务配置。
+# 月报类权限不是菜单权限，不能借此读取业务配置。
+SETTINGS_READ_PERMS = tuple(k for k in PERMISSION_KEYS if not k.startswith('monthly_report_'))
+STATE_READ_PERMS = {
+    'tickets': ('dashboard', 'intake', 'daily-log', 'log-entry', 'tickets', 'patrol', 'data'),
+    'patrols': ('dashboard', 'daily-log', 'patrol', 'data'),
+    'assets': ('dashboard', 'intake', 'daily-log', 'log-entry', 'tickets', 'patrol',
+               'assets', 'settings', 'data'),
+    'settings': SETTINGS_READ_PERMS,
+    'kb': ('intake', 'daily-log', 'log-entry', 'tickets', 'patrol', 'kb', 'data'),
+}
+
+
+def state_hidden_fields(user):
+    """返回该用户不可读取的 state 顶层域；服务端权限是唯一判定依据。"""
+    if is_admin_user(user):
+        return set()
+    perms = set(effective_permissions(user))
+    return {field for field, needed in STATE_READ_PERMS.items()
+            if not perms.intersection(needed)}
+
+
+def state_for_user(user, obj):
+    """生成读取投影；__scoped 仅供受限客户端写回时请求服务端合并隐藏域。"""
+    out = dict(obj) if isinstance(obj, dict) else {}
+    hidden = state_hidden_fields(user)
+    for field in hidden:
+        out.pop(field, None)
+    if hidden:
+        out['__scoped'] = True
+    return out
 
 
 def require_perm(*keys):
@@ -833,6 +884,15 @@ def _kb_append_only(old_kb, new_kb):
     return True
 
 
+def _removed_entity_count(old_rows, new_rows, id_key):
+    """计算一次整体写回中删除的实体数，用于识别绕过专用接口的批量删除。"""
+    if not isinstance(old_rows, list) or not isinstance(new_rows, list):
+        return 0
+    new_ids = {str(x.get(id_key) or '') for x in new_rows if isinstance(x, dict)}
+    return sum(1 for x in old_rows if isinstance(x, dict)
+               and str(x.get(id_key) or '') not in new_ids)
+
+
 def denied_state_fields(user, old, new, has_old=True):
     """返回用户无权修改的顶层域中文名列表；管理员与首次写入恒为空。"""
     if not has_old or is_admin_user(user):
@@ -841,6 +901,21 @@ def denied_state_fields(user, old, new, has_old=True):
     denied = []
     for field, needed in STATE_FIELD_PERMS.items():
         if old.get(field) == new.get(field):
+            continue
+        # 单条档案维护仍按菜单权限放行；一次删除多条必须走管理员专用接口。
+        bulk_delete = False
+        if field == 'settings':
+            old_settings = old.get('settings') if isinstance(old.get('settings'), dict) else {}
+            new_settings = new.get('settings') if isinstance(new.get('settings'), dict) else {}
+            bulk_delete = _removed_entity_count(
+                old_settings.get('rooms'), new_settings.get('rooms'), 'no') > 1
+        elif field == 'assets':
+            old_assets = old.get('assets') if isinstance(old.get('assets'), dict) else {}
+            new_assets = new.get('assets') if isinstance(new.get('assets'), dict) else {}
+            bulk_delete = _removed_entity_count(
+                old_assets.get('devices'), new_assets.get('devices'), 'id') > 1
+        if bulk_delete:
+            denied.append(STATE_FIELD_LABELS.get(field, field))
             continue
         # 结案沉淀：有日志写入权限的工程师，允许「只追加」知识库文章（不可改 / 删已有文章）
         if field == 'kb' and 'daily-log' in perms and _kb_append_only(old.get('kb'), new.get('kb')):
@@ -1634,7 +1709,9 @@ def api_schedule_days(user):
         item['available_rooms'] = metrics['available_rooms']
         item['used_rooms'] = metrics['used_rooms']
         item['usage_rate'] = metrics['usage_rate']
-        item['total_count'] = metrics['total_count']
+        # 日列表与区间汇总共用实时指标，不能继续沿用导入时落库的旧分类计数。
+        for k in ('class_count', 'borrow_count', 'exam_count', 'total_count'):
+            item[k] = metrics[k]
         item['byZone'] = metrics['byZone']
         if metrics['total_count'] > peak['total_count']:
             peak = {'date': r['date'], 'total_count': metrics['total_count']}
@@ -1916,13 +1993,17 @@ def get_state(user):
     row = conn.execute('SELECT json, rev FROM state WHERE id = 1').fetchone()
     conn.close()
     if not row:
-        return jsonify({'rev': 0})  # 首次为空，前端走演示数据种子逻辑后回写
+        # 受限用户不能把「空库」理解为需要生成演示数据；仅完整初始化客户端走种子逻辑。
+        obj = state_for_user(user, {})
+        obj['rev'] = 0
+        return jsonify(obj)
     try:
         obj = json.loads(row['json'])
         if not isinstance(obj, dict):
             obj = {}
     except (ValueError, TypeError):
         obj = {}
+    obj = state_for_user(user, obj)
     obj['rev'] = row['rev']  # 版本号随状态下发，前端保存时原样带回
     return jsonify(obj)
 
@@ -1933,28 +2014,21 @@ def put_state(user):
     raw = request.get_data(as_text=True)
     try:
         obj = json.loads(raw)
-        if not isinstance(obj, dict) or not isinstance(obj.get('tickets'), list):
+        if not isinstance(obj, dict):
             raise ValueError('bad shape')
     except (ValueError, TypeError):
         return jsonify({'error': '状态数据格式不正确'}), 400
-    # 幂等保护：任何写入路径都不允许出现重复日志编号。
-    # 防止「编辑误走新增」产生两条同号记录（同号在列表中会表现为一条被覆盖/一条凭空多出）。
-    nos = [str(t.get('no') or '') for t in obj.get('tickets', []) if isinstance(t, dict)]
-    dup = [n for n in set(nos) if n and nos.count(n) > 1]
-    if dup:
-        return jsonify({'error': '存在重复的日志编号（%s），已拒绝写入，请刷新后重试' %
-                        '、'.join(sorted(dup)[:5]), 'duplicateNos': sorted(dup)}), 409
-    # 需求④：配件明细在写库前统一校验 / 规范化（与 state 同一事务）
-    parts_err = _validate_state_parts(obj)
-    if parts_err:
-        return jsonify({'error': parts_err}), 400
-    # 乐观锁：客户端携带 baseRev 时校验版本，过期写入返回 409 并附最新状态；
+    # 受限客户端只持有部分状态。隐藏域必须由服务端从最新状态合并，不能相信客户端内容，
+    # 否则前端的空数组兜底会在写回时误删日志、巡视或档案。
+    scoped = obj.pop('__scoped', False) is True
+    # 乐观锁：客户端携带 baseRev 时校验版本，过期写入返回 409 并附裁剪后的最新状态；
     # 不携带 baseRev 的旧客户端保持原有覆盖行为（向后兼容）
     base_rev = obj.pop('baseRev', None)
     rev_out = obj.pop('rev', None)
     if rev_out is not None and not isinstance(rev_out, int):
         return jsonify({'error': '状态数据格式不正确'}), 400
-    raw = json.dumps(obj, ensure_ascii=False)
+    if base_rev is not None and (not isinstance(base_rev, int) or base_rev < 0):
+        return jsonify({'error': '状态数据格式不正确'}), 400
     conn = get_db()
     try:
         # 并发修复：从读取 rev 到写回全程持有写锁，杜绝「读 rev → 校验 → UPSERT」
@@ -1963,7 +2037,7 @@ def put_state(user):
         row = conn.execute('SELECT json, rev FROM state WHERE id = 1').fetchone()
         cur_rev = row['rev'] if row else 0
         # 服务端权限校验：按本次实际发生变化的顶层域检查菜单权限点。
-        # 首次写入（无历史 state）放行，避免新部署初始化被卡住。
+        # 首次写入（无历史 state）仅放行未受限的初始化客户端。
         old_obj = {}
         if row and row['json']:
             try:
@@ -1972,29 +2046,108 @@ def put_state(user):
                     old_obj = {}
             except (ValueError, TypeError):
                 old_obj = {}
+        if scoped:
+            hidden = state_hidden_fields(user)
+            if not row and hidden:
+                conn.rollback()
+                return jsonify({'error': '没有权限初始化业务数据，请联系管理员'}), 403
+            defaults = {'tickets': [], 'patrols': [], 'assets': {'devices': []},
+                        'settings': {}, 'kb': {'articles': []}}
+            for field in hidden:
+                obj[field] = old_obj[field] if field in old_obj else defaults[field]
+        if not isinstance(obj.get('tickets'), list):
+            conn.rollback()
+            return jsonify({'error': '状态数据格式不正确'}), 400
+        # 幂等保护：任何写入路径都不允许出现重复日志编号。
+        # 防止「编辑误走新增」产生两条同号记录（同号在列表中会表现为一条被覆盖/一条凭空多出）。
+        seen_nos, dup = set(), set()
+        for t in obj.get('tickets', []):
+            if not isinstance(t, dict):
+                continue
+            no = str(t.get('no') or '')
+            if not no:
+                continue
+            if no in seen_nos:
+                dup.add(no)
+            else:
+                seen_nos.add(no)
+        if dup:
+            conn.rollback()
+            return jsonify({'error': '存在重复的日志编号（%s），已拒绝写入，请刷新后重试' %
+                            '、'.join(sorted(dup)[:5]), 'duplicateNos': sorted(dup)}), 409
+
+        def _conflict_state():
+            latest = state_for_user(user, old_obj)
+            latest['rev'] = cur_rev
+            return latest
+
+        # 并发防覆盖：库中已有数据时必须携带版本号 baseRev。
+        # 旧客户端或未刷新页面不带版本号时会整份覆盖，等于删掉别人期间新增的日志。
+        if row and base_rev is None:
+            conn.rollback()
+            return jsonify({'error': '页面数据已过期（缺少版本号），本次修改未保存，请刷新页面后重试',
+                            'conflict': True, 'rev': cur_rev,
+                            'state': _conflict_state()}), 409
+
+        # 编号顶替检测：同一编号在服务端已有记录，而本次提交携带的 uid 不同，
+        # 说明是另一条记录占用了该编号（典型场景：两端各自触发巡检自动补录）。
+        # 旧数据没有 uid 时按编号派生稳定值，避免升级首日误判。
+        def _ticket_uid(t):
+            u = str(t.get('uid') or '').strip()
+            if u:
+                return u
+            return 'T' + hashlib.sha1(
+                ('ticket|' + str(t.get('no') or '')).encode('utf-8')).hexdigest()[:16]
+
+        old_uid_by_no = {}
+        for t in (old_obj.get('tickets') or []):
+            if isinstance(t, dict) and t.get('no'):
+                old_uid_by_no[str(t['no'])] = _ticket_uid(t)
+        replaced = []
+        for t in obj.get('tickets', []):
+            if not isinstance(t, dict):
+                continue
+            no = str(t.get('no') or '')
+            u = str(t.get('uid') or '').strip()
+            if no and no in old_uid_by_no and u and old_uid_by_no[no] != u:
+                replaced.append(no)
+        if replaced:
+            conn.rollback()
+            return jsonify({'error': '日志编号被另一条记录占用（%s），已拒绝覆盖，请刷新后重试' %
+                                     '、'.join(sorted(replaced)[:5]),
+                            'conflict': True, 'replacedNos': sorted(replaced),
+                            'rev': cur_rev, 'state': _conflict_state()}), 409
+        # 旧数据首次保存时补齐稳定 uid；此后同号覆盖即可被识别并拦截
+        for t in obj.get('tickets', []):
+            if isinstance(t, dict):
+                t['uid'] = _ticket_uid(t)
+        # 需求④：配件明细在写库前统一校验 / 规范化（与 state 同一事务）
+        parts_err = _validate_state_parts(obj)
+        if parts_err:
+            conn.rollback()
+            return jsonify({'error': parts_err}), 400
         denied = denied_state_fields(user, old_obj, obj, has_old=bool(row))
         if denied:
             conn.rollback()
             return jsonify({'error': '没有权限修改「%s」，请联系管理员开通对应菜单权限'
                                      % '、'.join(denied), 'denied': denied}), 403
-        if base_rev is not None:
-            if not isinstance(base_rev, int) or base_rev < 0:
-                return jsonify({'error': '状态数据格式不正确'}), 400
-            if base_rev != cur_rev:
-                latest = conn.execute('SELECT json, rev FROM state WHERE id = 1').fetchone()
-                try:
-                    latest_obj = json.loads(latest['json']) if latest else {}
-                    if not isinstance(latest_obj, dict):
-                        latest_obj = {}
-                except (ValueError, TypeError):
+        if base_rev is not None and base_rev != cur_rev:
+            latest = conn.execute('SELECT json, rev FROM state WHERE id = 1').fetchone()
+            try:
+                latest_obj = json.loads(latest['json']) if latest else {}
+                if not isinstance(latest_obj, dict):
                     latest_obj = {}
-                latest_obj['rev'] = latest['rev'] if latest else 0
-                conn.rollback()
-                return jsonify({'error': '数据已被其他客户端更新，请刷新后重试',
-                                'conflict': True, 'rev': cur_rev, 'state': latest_obj}), 409
+            except (ValueError, TypeError):
+                latest_obj = {}
+            latest_obj = state_for_user(user, latest_obj)
+            latest_obj['rev'] = latest['rev'] if latest else 0
+            conn.rollback()
+            return jsonify({'error': '数据已被其他客户端更新，请刷新后重试',
+                            'conflict': True, 'rev': cur_rev, 'state': latest_obj}), 409
         new_rev = cur_rev + 1
         t_start = time.time()
         ts = time.strftime('%Y-%m-%dT%H:%M:%S')
+        raw = json.dumps(obj, ensure_ascii=False)
         if row:
             cur = conn.execute('UPDATE state SET json=?, updated_at=?, rev=? '
                                'WHERE id=1 AND rev=?', (raw, ts, new_rev, cur_rev))
@@ -2005,10 +2158,12 @@ def put_state(user):
         else:
             conn.execute('INSERT INTO state (id, json, updated_at, rev) VALUES (1, ?, ?, ?)',
                          (raw, ts, new_rev))
-        # state JSON 与 mart 表在同一事务中提交：任一步失败就整体回滚，
-        # 不能出现「接口返回成功、数据实际没保存」的静默丢数据。
+        # state JSON 与 mart 表在同一事务中提交：任一步失败就整体回滚。
+        # 未变化的业务域不再做全表读取比较；tickets 变化会同时同步配件明细。
+        changed_fields = {field for field in ('tickets', 'patrols', 'assets')
+                          if not row or old_obj.get(field) != obj.get(field)}
         try:
-            stats = mart_sync(conn, obj)
+            stats = mart_sync(conn, obj, changed_fields)
             conn.commit()
         except Exception as e:
             conn.rollback()
@@ -2452,7 +2607,7 @@ def ticket_handling(user, no):
             conn.rollback()
             return jsonify({'error': '数据已被其他客户端更新，请刷新后重试',
                             'conflict': True, 'rev': cur_rev}), 409
-        mart_sync(conn, obj)
+        mart_sync(conn, obj, {'tickets'})
         # D5：当日填了处置结果，自动带出一条确认，避免重复点两次
         if result != 'fixed':
             _ack_insert(conn, today, no, user, by_name,
@@ -2510,6 +2665,85 @@ def require_admin(fn):
             return jsonify({'error': '仅管理员可执行此操作'}), 403
         return fn(user, *args, **kwargs)
     return wrapper
+
+
+@app.route('/api/assets/bulk-delete', methods=['POST'])
+@require_admin
+def bulk_delete_assets(admin):
+    """管理员在服务端最新状态上原子删除教室或设备，避免整包写回覆盖并发修改。"""
+    data = request.get_json(force=True, silent=True) or {}
+    target = data.get('target')
+    ids = data.get('ids')
+    if target not in ('rooms', 'devices'):
+        return jsonify({'error': '删除目标不正确'}), 400
+    if ids is not None and (not isinstance(ids, list) or
+                            any(not isinstance(x, str) or not x for x in ids)):
+        return jsonify({'error': '删除编号列表不正确'}), 400
+    if isinstance(ids, list) and len(ids) > 10000:
+        return jsonify({'error': '单次删除数量过多'}), 400
+    conn = get_db()
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT json, rev FROM state WHERE id=1').fetchone()
+        if not row:
+            conn.rollback()
+            return jsonify({'error': '业务数据尚未初始化'}), 400
+        try:
+            obj = json.loads(row['json'])
+            if not isinstance(obj, dict):
+                obj = {}
+        except (ValueError, TypeError):
+            obj = {}
+        if target == 'rooms':
+            settings = obj.get('settings')
+            if not isinstance(settings, dict):
+                settings = {}
+                obj['settings'] = settings
+            rows = settings.get('rooms')
+            if not isinstance(rows, list):
+                rows = []
+            id_key = 'no'
+        else:
+            assets = obj.get('assets')
+            if not isinstance(assets, dict):
+                assets = {}
+                obj['assets'] = assets
+            rows = assets.get('devices')
+            if not isinstance(rows, list):
+                rows = []
+            id_key = 'id'
+        if ids is None:
+            kept = []
+        else:
+            selected = set(ids)
+            kept = [x for x in rows if not isinstance(x, dict) or str(x.get(id_key) or '') not in selected]
+        deleted = len(rows) - len(kept)
+        if not deleted:
+            conn.rollback()
+            return jsonify({'ok': True, 'deleted': 0, 'rev': row['rev']})
+        if target == 'rooms':
+            obj['settings']['rooms'] = kept
+        else:
+            obj['assets']['devices'] = kept
+        new_rev = row['rev'] + 1
+        conn.execute('UPDATE state SET json=?, updated_at=?, rev=? WHERE id=1 AND rev=?',
+                     (json.dumps(obj, ensure_ascii=False), time.strftime('%Y-%m-%dT%H:%M:%S'),
+                      new_rev, row['rev']))
+        stats = mart_sync(conn, obj, {'assets'} if target == 'devices' else set())
+        conn.commit()
+        log.info('批量删除 %s：%d 条 rev=%d mart=%s', target, deleted, new_rev, stats)
+    except Exception as e:
+        conn.rollback()
+        log.exception('批量删除失败：%s', e)
+        return jsonify({'error': '删除失败，数据未变更，请重试'}), 500
+    finally:
+        conn.close()
+    label = '教室' if target == 'rooms' else '设备'
+    detail = '删除 %d 条%s' % (deleted, label)
+    if ids:
+        detail += '（' + '、'.join(ids[:20]) + (' 等' if len(ids) > 20 else '') + '）'
+    audit_write(admin, '配置', '批量删除' + label, '', detail)
+    return jsonify({'ok': True, 'deleted': deleted, 'rev': new_rev})
 
 
 # ---------- 数据备份 / 恢复（仅管理员） ----------
@@ -3360,6 +3594,15 @@ def report_summary(_user):
         'SELECT urgency, COUNT(*) FROM tickets_mart' + clause +
         ' AND urgency IS NOT NULL AND urgency != "" GROUP BY urgency', params))
 
+    # 阶段统计：固定按日期区间汇总全部阶段，不随顶部阶段筛选变化。
+    # 空阶段归入「未标注」，由前端展示。
+    stage_list = [dict(r) for r in conn.execute(
+        "SELECT COALESCE(stage, '') AS name, COUNT(*) AS count, "
+        "SUM(CASE WHEN urgency = '紧急' THEN 1 ELSE 0 END) AS urgent, "
+        "SUM(CASE WHEN status = 'closed' THEN 1 ELSE 0 END) AS closed "
+        "FROM tickets_mart" + base_clause +
+        " GROUP BY COALESCE(stage, '') ORDER BY count DESC", base_params)]
+
     # 时效指标（需全量拉取在 Python 里算：SQLite 对时间差处理比较麻烦）
     rows = conn.execute(
         'SELECT created_at, assigned_at, accepted_at, arrived_at, resolved_at, closed_at, '
@@ -3422,6 +3665,7 @@ def report_summary(_user):
         'typeList': type_list,
         'buildingList': building_list,
         'roomList': room_list,
+        'byStage': stage_list,
         'avgDispatch': _avg(dispatch),
         'avgArrive': _avg(arrive),
         'avgHandle': _avg(handle),
@@ -3811,6 +4055,16 @@ def unauthorized(_):
     return jsonify({'error': '未登录或会话已过期'}), 401
 
 
+# ---------- 月报改造模块：规范化表、迁移与只读接口 ----------
+try:
+    import monthly_report
+    app.register_blueprint(monthly_report.create_blueprint(
+        get_db=get_db, require_auth=require_auth, require_perm=require_perm,
+        audit_write=audit_write))
+except Exception as e:  # 模块缺失或注册失败不应影响既有业务
+    log.warning('月报模块注册失败：%s', e)
+
+
 if __name__ == '__main__':
     # PyInstaller --noconsole 模式下 stdout/stderr 为 None，需兜底避免 print/werkzeug 日志崩溃
     # 打包模式下 stderr 重定向到日志文件，便于排查启动崩溃；stdout 丢弃（werkzeug 访问日志量大）
@@ -3843,6 +4097,19 @@ if __name__ == '__main__':
         if sys.stderr is None:
             sys.stderr = open(os.devnull, 'w')
     init_db()
+    # 离线迁移入口：server.exe --migrate-monthly（幂等，可在数据库副本上反复验证）
+    if '--migrate-monthly' in sys.argv:
+        import monthly_report
+        conn = get_db()
+        try:
+            row = conn.execute('SELECT json FROM state WHERE id = 1').fetchone()
+            state_obj = json.loads(row['json']) if row and row['json'] else {}
+            stats = monthly_report.migrate(conn, state_obj, actor='cli')
+            conn.commit()
+        finally:
+            conn.close()
+        print('[monthly] 迁移完成：%s' % json.dumps(stats, ensure_ascii=False))
+        sys.exit(0)
     # 离线兜底：忘记管理员密码时在服务器上执行 `server.exe --reset-admin`，
     # 生成新的随机初始密码并写回数据目录的一次性文件，不依赖任何在线服务。
     if '--reset-admin' in sys.argv:

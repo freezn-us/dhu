@@ -1,4 +1,4 @@
-/* 基础配置：故障类型 / 工程师 / 角色 / 日志类型 / 教学阶段 / 巡视 / 排班 / 备份 */
+/* 基础配置：故障类型 / 工程师 / 角色 / 阶段 / 教学阶段 / 巡视 / 排班 / 备份 */
 (function () {
   'use strict';
   var S = window.Store, U = window.UI;
@@ -46,7 +46,7 @@
       { k: 'engineers', n: '工程师名单', c: st.settings.engineers.filter(function (e) { return e.active !== false; }).length },
       { k: 'parts', n: '配件字典', c: (st.settings.partCatalog || []).filter(function (p) { return p.active !== false; }).length },
       { k: 'roles', n: '角色配置', c: (st.settings.roles || []).length },
-      { k: 'logtypes', n: '日志类型', c: S.categories().filter(function (x) { return x.enabled; }).length },
+      { k: 'logtypes', n: '阶段', c: S.categories().filter(function (x) { return x.enabled; }).length },
       { k: 'scheduleScope', n: '课时统计范围', c: S.scheduleScope().zones.filter(function (z) { return z.enabled; }).length },
       { k: 'patrol', n: '巡视配置', c: st.settings.patrolItems.length },
       { k: 'schedule', n: '排班日历', c: Object.keys(st.settings.schedule || {}).length }
@@ -531,6 +531,9 @@
       '<div><div class="hint" style="margin:0 0 2px">默认处理结果</div>' +
       '<input id="pd-action" class="inp sm" style="width:100%" value="' + S.esc(st.settings.patrolNormalAction) + '"></div>' +
       '</div>' +
+      '<div style="margin-top:10px"><div class="hint" style="margin:0 0 2px">巡视日志处理时长（分钟）</div>' +
+      '<input id="pd-duration" class="inp sm" type="number" min="0" max="1440" step="1" style="width:140px" value="' + S.esc(st.settings.patrolDurationMin == null ? 20 : st.settings.patrolDurationMin) + '"></div>' +
+      '<div class="hint">手动打卡与「超过计划结束时间未打卡」的系统自动完成，生成巡检日志时都使用该时长（0~1440 分钟），仅影响之后新生成的日志。</div>' +
       '<div class="hint">可用占位符：{时段}（上午/下午/晚上）、{日期}（2026-11-07）、{项数}（当前检查项总数）。</div></div>' +
 
       '<div style="margin-top:4px"><button class="btn btn-primary" onclick="Views.settings.savePatrolConfig()">' + U.icon('check') + '保存巡视配置</button></div>';
@@ -551,7 +554,7 @@
         std: (rows[i].querySelector('.pi-std') || {}).value || ''
       });
     }
-    return { periods: periods, items: items, normalSummary: fieldVal('pd-summary'), normalAction: fieldVal('pd-action') };
+    return { periods: periods, items: items, normalSummary: fieldVal('pd-summary'), normalAction: fieldVal('pd-action'), logDurationMin: fieldVal('pd-duration') };
   }
 
   function savePatrolConfig() {

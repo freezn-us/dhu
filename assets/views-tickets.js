@@ -61,10 +61,10 @@
       '<div class="table-meta"><span>共 <b>' + list.length + '</b> 条日志' + (f.room ? ' · 教室 <b>' + S.esc(f.room) + '</b>' : '') + '</span><span>第 ' + f.page + ' / ' + pages + ' 页，每页 ' + f.size + ' 条</span></div>' +
 
       '<div class="desk-table"><table class="data-table"><thead><tr>' +
-        '<th style="width:88px">日期</th><th style="width:56px">时段</th><th style="width:128px">日志编号</th><th style="width:72px">教室</th><th>工作内容</th>' +
-        '<th style="width:110px">故障类型</th><th>处理结果</th><th style="width:72px">责任人</th><th style="width:74px">状态</th><th style="width:82px">类型</th><th style="width:64px">操作</th></tr></thead><tbody>' +
+        '<th style="width:88px">日期</th><th style="width:56px">时段</th><th style="width:128px">日志编号</th><th style="width:72px">楼栋</th><th style="width:72px">教室</th><th>工作内容</th>' +
+        '<th style="width:110px">故障类型</th><th>处理结果</th><th style="width:110px">备注</th><th style="width:72px">责任人</th><th style="width:74px">状态</th><th style="width:82px">类型</th><th style="width:64px">操作</th></tr></thead><tbody>' +
         (pageList.length ? pageList.map(function (t) { return row(t); }).join('') :
-          '<tr><td colspan="11"><div class="empty">没有符合条件的日志，请调整筛选条件</div></td></tr>') +
+          '<tr><td colspan="13"><div class="empty">没有符合条件的日志，请调整筛选条件</div></td></tr>') +
       '</tbody></table></div>' +
 
       '<div class="m-list">' + (pageList.length ? pageList.map(function (t) { return mobileCard(t); }).join('') :
@@ -82,12 +82,20 @@
     var typeCat = S.categories().filter(function (c) { return c.name === t.stage; })[0];
     var type = typeCat ? { color: typeCat.color, label: typeCat.name } : (S.LOG_TYPES[t.logType || 'repair'] || S.LOG_TYPES.repair);
     var ft = S.getState().settings.faultTypes.filter(function (x) { return x.name === t.fault; })[0] || { color: '#8f959e' };
+    var bld = t.building || S.buildingOf(t.room);
+    var taskFull = t.summary || t.desc || '';
+    var actionFull = t.action || '';
+    var remarkFull = t.remark || '';
     return '<tr onclick="Views.tickets.openDetail(\'' + S.esc(t.no) + '\')" style="cursor:pointer">' +
       '<td class="mono">' + S.fmtDate(t.createdAt).slice(5) + '</td><td>' + pi.name + '</td>' +
-      '<td class="mono">' + S.esc(t.no) + '</td><td class="room-cell">' + S.esc(t.room || '—') + '</td>' +
-      '<td>' + S.esc(t.summary || t.desc) + '</td>' +
+      '<td class="mono">' + S.esc(t.no) + '</td>' +
+      '<td' + (bld ? '' : ' style="color:var(--faint)"') + '>' + (bld ? S.esc(bld) : '—') + '</td>' +
+      '<td class="room-cell">' + S.esc(t.room || '—') + '</td>' +
+      '<td title="' + S.esc(taskFull) + '">' + S.esc(S.clip(taskFull, 6)) + '</td>' +
       '<td><span class="ftag" style="background:' + ft.color + '18;color:' + ft.color + '">' + S.esc(t.fault) + '</span></td>' +
-      '<td>' + S.esc(t.action || '—') + '</td><td>' + S.esc(t.assignee || '—') + '</td>' +
+      '<td title="' + S.esc(actionFull) + '">' + S.esc(S.clip(actionFull, 6)) + '</td>' +
+      '<td title="' + S.esc(remarkFull) + '">' + S.esc(S.clip(remarkFull, 6)) + '</td>' +
+      '<td>' + S.esc(t.assignee || '—') + '</td>' +
       '<td><span class="tag" style="background:' + status.color + '18;color:' + status.color + '">' + status.label + '</span></td>' +
       '<td><span class="tag" style="background:' + type.color + '18;color:' + type.color + '">' + type.label + '</span></td>' +
       // 编辑入口：管理员 或 开通「编辑/删除全部日志」权限者；巡检记录始终不可编辑
@@ -99,7 +107,7 @@
     var ft = S.getState().settings.faultTypes.filter(function (x) { return x.name === t.fault; })[0] || { color: '#8f959e' };
     return '<div class="m-card" onclick="Views.tickets.openDetail(\'' + S.esc(t.no) + '\')">' +
       '<div class="mc-top"><b class="room-cell">' + S.esc(t.room || '—') + '</b><span class="mono">' + S.esc(t.no) + '</span><span class="tag" style="background:' + status.color + '18;color:' + status.color + '">' + status.label + '</span></div>' +
-      '<div class="mc-title">' + S.esc(t.summary || t.desc) + '</div>' +
+      '<div class="mc-title">' + S.esc(S.clip(t.summary || t.desc || '', 6)) + '</div>' +
       '<div class="mc-meta"><span class="ftag" style="background:' + ft.color + '18;color:' + ft.color + '">' + S.esc(t.fault) + '</span>' +
       '<span>' + S.fmtDT(t.createdAt) + '</span><span>' + S.esc(t.assignee || '—') + '</span></div></div>';
   }
@@ -148,9 +156,10 @@
 
   function exportCSV() {
     if (!lastResult.length) { U.toast('当前结果为空', 'err'); return; }
-    var rows = [['日期', '时段', '日志编号', '教室', '工作内容', '故障类型', '处理结果', '责任人', '状态', '类型', '备注']];
+    var rows = [['日期', '时段', '日志编号', '楼栋', '教室', '工作内容', '故障类型', '处理结果', '责任人', '状态', '类型', '备注']];
     lastResult.forEach(function (t) {
-      rows.push([S.fmtDate(t.createdAt), S.periodInfo(t.period || S.periodOf(t.createdAt)).name, t.no, t.room,
+      rows.push([S.fmtDate(t.createdAt), S.periodInfo(t.period || S.periodOf(t.createdAt)).name, t.no,
+        t.building || S.buildingOf(t.room), t.room,
         t.summary || t.desc, t.fault, t.action || '', t.assignee || '', (S.STATUS[t.status] || {}).label || '',
         (t.stage || (S.LOG_TYPES[t.logType || 'repair'] || {}).label || ''), t.remark || '']);
     });

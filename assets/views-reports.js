@@ -309,7 +309,7 @@
         return '<button class="btn btn-sm ' + (period === p[0] ? 'btn-primary' : 'btn-ghost') + '" onclick="Views.reports.applyPeriod(\'' + p[0] + '\')">' + p[1] + '</button>';
       }).join('') + '</div>' +
       '<span style="margin-left:14px;display:flex;align-items:center;gap:6px;font-size:12px;color:#646a73">阶段' +
-      '<select onchange="Views.reports.setStage(this.value)" style="border:1px solid #e2e6eb;border-radius:6px;padding:5px 7px">' +
+      '<select id="report-stage-filter" onchange="Views.reports.setStage(this.value)" style="border:1px solid #e2e6eb;border-radius:6px;padding:5px 7px">' +
       '<option value="">全部</option>' +
       (S.categories ? S.categories() : []).filter(function (c) { return c.enabled; }).map(function (c) {
         return '<option value="' + U.esc(c.id) + '"' + (stage === c.id ? ' selected' : '') + '>' + U.esc(c.name) + '</option>';
@@ -347,6 +347,9 @@
         return '<div class="legend-row"><i style="background:' + (t.color || '#8f959e') + '"></i>' + U.esc(t.name) + '<span class="n">' + t.count + ' · ' + Math.round(t.count / (s.total || 1) * 100) + '%</span>' + kbTag + '</div>';
       }).join('') + '</div></div>' : '<div class="empty">暂无数据</div>') + '</div>' +
       '</div>' +
+
+      // ========== 阶段统计（固定全部阶段） ==========
+      _renderStageBlock(s) +
 
       // ========== 楼栋 + 工程师 ==========
       '<div class="grid grid-2" style="margin-bottom:16px">' +
@@ -402,6 +405,56 @@
 
       // ========== 需求④：配件消耗 ==========
       _renderPartsBlock(api ? api.parts : null);
+  }
+
+  // 阶段统计：服务端 byStage 优先，离线时回退到本地 stageList。
+  // 口径固定为「日期区间内全部阶段」，不受顶部阶段筛选影响。
+  var _stagePick = [];
+  function _stageData(s) {
+    var list = (s && (s.byStage || s.stageList)) || [];
+    var cats = S.categories ? S.categories() : [];
+    var total = list.reduce(function (a, x) { return a + (Number(x.count) || 0); }, 0);
+    var rows = list.map(function (x) {
+      var name = x.name || '';
+      var cat = cats.filter(function (c) { return c.name === name; })[0] || null;
+      return {
+        name: name, label: name || '未标注', count: Number(x.count) || 0,
+        urgent: Number(x.urgent) || 0, closed: Number(x.closed) || 0,
+        color: cat ? cat.color : '#8f959e', catId: cat ? cat.id : ''
+      };
+    });
+    return { total: total, rows: rows };
+  }
+  function pickStageAt(i) {
+    var x = _stagePick[i];
+    if (!x) return;
+    if (!x.name) setStage('__none__');
+    else if (x.catId) setStage(x.catId);
+    else setStage(x.name);
+  }
+  function _renderStageBlock(s) {
+    var data = _stageData(s);
+    _stagePick = data.rows;
+    var body;
+    if (!data.rows.length) {
+      body = '<div class="empty">当前区间暂无日志数据</div>';
+    } else {
+      body = '<div class="tbl-wrap"><table class="report-table"><thead><tr>' +
+        '<th>阶段</th><th class="num">日志数</th><th class="num">占比</th>' +
+        '<th class="num">紧急</th><th class="num">已完成</th></tr></thead><tbody>' +
+        data.rows.map(function (r, i) {
+          var pct = data.total ? Math.round(r.count / data.total * 100) : 0;
+          return '<tr style="cursor:pointer" title="点击按该阶段筛选" onclick="Views.reports.pickStageAt(' + i + ')">' +
+            '<td><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:' + r.color + ';margin-right:6px"></i>' + U.esc(r.label) + '</td>' +
+            '<td class="num">' + r.count + '</td><td class="num">' + pct + '%</td>' +
+            '<td class="num"' + (r.urgent ? ' style="color:#f5222d;font-weight:600"' : '') + '>' + r.urgent + '</td>' +
+            '<td class="num">' + r.closed + '</td></tr>';
+        }).join('') + '</tbody></table></div>' +
+        '<div class="chart-tip" style="margin-top:8px">合计 ' + data.total + ' 条；始终按日期区间统计全部阶段，点击行可快速切换顶部阶段筛选。</div>';
+    }
+    return '<div class="card" id="report-stages" style="margin-bottom:16px"><div class="card-head">' +
+      '<h3>' + U.icon('file') + '阶段统计</h3>' +
+      '<span class="more" style="cursor:default">' + data.rows.length + ' 个阶段</span></div>' + body + '</div>';
   }
 
   function _renderPartsBlock(p) {
@@ -567,9 +620,13 @@
       ['SLA 响应达标率', s.slaRate == null ? '—' : s.slaRate + '%'],
       ['平均满意度', s.satisfaction == null ? '—' : s.satisfaction.toFixed(2)]
     ];
+    var stageTotal = (s.stageList || []).reduce(function (a, x) { return a + (x.count || 0); }, 0);
     return [
       { name: '汇总', rows: info, widths: [22, 48, 12, 12] },
       { name: '故障类型', rows: [['故障类型', '日志数', '占比']].concat(s.typeList.map(function (t) { return [t.name, t.count, (s.total ? (t.count / s.total * 100).toFixed(1) : '0') + '%']; })), widths: [24, 12, 12] },
+      { name: '阶段统计', rows: [['阶段', '日志数', '占比', '紧急', '已完成']].concat((s.stageList || []).map(function (t) {
+        return [t.name || '未标注', t.count, (stageTotal ? (t.count / stageTotal * 100).toFixed(1) : '0') + '%', t.urgent || 0, t.closed || 0];
+      })), widths: [18, 12, 10, 10, 10] },
       { name: '楼栋分布', rows: [['楼栋', '日志数']].concat(s.buildingList.map(function (t) { return [t.name, t.count]; })), widths: [24, 12] },
       { name: '教室TOP', rows: [['教室', '日志数']].concat(s.roomList.map(function (t) { return [t.name, t.count]; })), widths: [16, 12] },
       { name: '工程师工作量', rows: [['工程师', '处理', '已处理', '已记录', '平均处理（分）', '满意度']].concat(s.engineers.map(function (e) { return [e.name, e.total, e.resolved, e.closed, e.handleAvg == null ? '—' : e.handleAvg, e.sat == null ? '—' : e.sat.toFixed(1)]; })), widths: [14, 10, 10, 10, 18, 10] },
@@ -580,8 +637,10 @@
   }
 
   function exportXLSX() {
-    var ok = U.downloadXLSX('运维报表_' + from + '_' + to + '.xlsx', exportRowsForExcel());
-    U.toast(ok ? 'Excel 已导出（含排课统计，共 7 个工作表）' : '未加载 Excel 库，已改为导出 CSV', ok ? 'ok' : 'err');
+    var sheets = exportRowsForExcel();
+    var ok = U.downloadXLSX('运维报表_' + from + '_' + to + '.xlsx', sheets);
+    U.toast(ok ? 'Excel 已导出（含排课、配件、阶段统计，共 ' + sheets.length + ' 个工作表）'
+      : '未加载 Excel 库，已改为导出 CSV', ok ? 'ok' : 'err');
   }
   function exportCSV() {
     var s = _clientStats();
@@ -665,6 +724,9 @@
       }),
       buildings: s.buildingList || [],
       rooms: s.roomList || [],
+      stages: _stageData(s).rows.map(function (r) {
+        return { name: r.label, count: r.count, urgent: r.urgent, closed: r.closed, color: r.color };
+      }),
       statuses: s.statusList || [],
       trend: s.trend || [],
       engineers: s.engineers || [],
@@ -769,11 +831,24 @@
       '<tr><td>SLA 达标率</td><td>' + (s.slaRate == null ? '—' : s.slaRate + '%') + '</td>' +
       '<td>平均满意度</td><td>' + (s.satisfaction == null ? '—' : s.satisfaction.toFixed(2)) + ' / 5</td></tr>';
 
+    var stageData = _stageData(s);
+    var stageHtml = '';
+    if (stageData.rows.length) {
+      stageHtml = '<div class="sec"><h2>三、阶段统计</h2><table><thead><tr>' +
+        '<th>阶段</th><th>日志数</th><th>占比</th><th>紧急</th><th>已完成</th></tr></thead><tbody>' +
+        stageData.rows.map(function (r) {
+          var pct = stageData.total ? Math.round(r.count / stageData.total * 100) : 0;
+          return '<tr><td>' + S.esc(r.label) + '</td><td class="n">' + r.count + '</td>' +
+            '<td class="pct">' + pct + '%</td><td class="n">' + r.urgent + '</td><td class="n">' + r.closed + '</td></tr>';
+        }).join('') + '</tbody></table>' +
+        '<div class="chart-tip">固定按日期区间统计全部阶段，不受阶段筛选影响；合计 ' + stageData.total + ' 条。</div></div>';
+    }
+
     var schedule = _scheduleCache && _scheduleCache.data && _scheduleCache.data.summary;
     var scheduleHtml = '';
     if (schedule) {
       var scRate = schedule.usage_rate == null ? '—' : Number(schedule.usage_rate).toFixed(1) + '%';
-      scheduleHtml = '<div class="sec"><h2>六、排课使用统计</h2>' +
+      scheduleHtml = '<div class="sec"><h2>七、排课使用统计</h2>' +
         '<div class="meta">已导入 ' + (schedule.imported_days || 0) + ' / 所选 ' + (schedule.selected_days || 0) + ' 天；仅统计普通教室，不随工单阶段筛选变化。</div>' +
         (schedule.imported_days ? '<table><thead><tr><th>指标</th><th>数值</th><th>指标</th><th>数值</th></tr></thead><tbody>' +
           '<tr><td>可用教室</td><td>' + (schedule.available_rooms || 0) + ' 间</td><td>使用教室</td><td>' + (schedule.used_rooms || 0) + ' 间</td></tr>' +
@@ -835,13 +910,15 @@
 
       '<div class="sec"><h2>二、分析报告</h2><div class="block">' + S.esc(analysis) + '</div></div>' +
 
+      stageHtml +
+
       '<div class="two">' +
-      '<div class="sec"><h2>三、故障类型 TOP</h2><table><thead><tr><th>故障类型</th><th style="width:60px">数量</th><th style="width:56px">占比</th><th style="width:240px"></th></tr></thead><tbody>' + typeHtml + '</tbody></table></div>' +
-      '<div class="sec"><h2>四、楼栋分布</h2><table><thead><tr><th>楼栋</th><th style="width:80px">工单数</th></tr></thead><tbody>' + bldHtml + '</tbody></table>' +
+      '<div class="sec"><h2>四、故障类型 TOP</h2><table><thead><tr><th>故障类型</th><th style="width:60px">数量</th><th style="width:56px">占比</th><th style="width:240px"></th></tr></thead><tbody>' + typeHtml + '</tbody></table></div>' +
+      '<div class="sec"><h2>五、楼栋分布</h2><table><thead><tr><th>楼栋</th><th style="width:80px">工单数</th></tr></thead><tbody>' + bldHtml + '</tbody></table>' +
       (roomHtml ? '<h2 style="margin-top:14px">教室 TOP 10</h2><table><thead><tr><th>教室</th><th style="width:80px">工单数</th></tr></thead><tbody>' + roomHtml + '</tbody></table>' : '') +
       '</div></div>' +
 
-      '<div class="sec"><h2>五、工程师工作量</h2><table><thead><tr><th>工程师</th><th>处理</th><th>已处理</th><th>已记录</th><th>平均处理（分）</th><th>满意度</th></tr></thead><tbody>' + engHtml + '</tbody></table></div>' +
+      '<div class="sec"><h2>六、工程师工作量</h2><table><thead><tr><th>工程师</th><th>处理</th><th>已处理</th><th>已记录</th><th>平均处理（分）</th><th>满意度</th></tr></thead><tbody>' + engHtml + '</tbody></table></div>' +
 
       scheduleHtml +
 
@@ -853,7 +930,7 @@
   window.Views.reports = {
     render: render,
     afterRender: renderAfter,
-    applyPeriod: applyPeriod, setDate: setDate, setStage: setStage,
+    applyPeriod: applyPeriod, setDate: setDate, setStage: setStage, pickStageAt: pickStageAt,
     exportXLSX: exportXLSX, exportCSV: exportCSV, exportPartsCSV: exportPartsCSV, exportPDF: exportPDF,
     buildAnalysis: buildAnalysis, renderPdfReport: renderPdfReport,
     retrySchedule: function () { _invalidateSchedule(); App.render(); },

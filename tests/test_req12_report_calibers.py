@@ -18,6 +18,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 s = socket.socket(); s.bind(('127.0.0.1', 0)); PORT = s.getsockname()[1]; s.close()
@@ -96,7 +97,8 @@ def set_state_with_scope(scope_zones):
     """通过 API 写入带 scheduleScope 的 state。"""
     code, st = api('/api/state', token=ADMIN)
     obj = dict(st)
-    obj.pop('rev', None); obj.pop('baseRev', None)
+    obj.pop('rev', None)
+    obj['baseRev'] = st.get('rev', 0)   # 已有数据必须带版本号，服务端会拒绝无版本号的整份覆盖
     # 首次 state 可能为空（仅 rev），补齐服务端要求的最小结构
     obj.setdefault('tickets', [])
     obj.setdefault('patrols', [])
@@ -183,7 +185,8 @@ def main():
 
     # ---------- 口径③：系统软件更新分类 + 维修口径 ----------
     code, st = api('/api/state', token=ADMIN)
-    obj = dict(st); obj.pop('rev', None); obj.pop('baseRev', None)
+    obj = dict(st); obj.pop('rev', None)
+    obj['baseRev'] = st.get('rev', 0)   # 已有数据必须带版本号
     obj['settings'] = obj.get('settings') or {}
     obj['settings']['categories'] = [
         {'id': 'repair', 'name': '报修处理', 'color': '#1677ff', 'builtinKey': 'repair', 'enabled': True},
@@ -206,6 +209,17 @@ def main():
         check('维修总数=2（非巡检）', rs.get('repairTotal') == 2,
               {'repairTotal': rs.get('repairTotal'), 'total': rs.get('total')})
         check('系统更新数=1', rs.get('sysUpdateCount') == 1, rs.get('sysUpdateCount'))
+        stage_map = dict((x.get('name') or '未标注', x) for x in (rs.get('byStage') or []))
+        check('阶段统计覆盖全部阶段', set(stage_map) == {'报修处理', '日常巡检', '系统软件更新'},
+              sorted(stage_map))
+        check('阶段统计数量/完成正确',
+              all(x.get('count') == 1 and x.get('closed') == 1 for x in stage_map.values()),
+              stage_map)
+        # 顶部阶段筛选只影响明细指标，不影响阶段统计本身
+        code, rf = api('/api/report/summary?from=2026-12-01&to=2026-12-02&stage=' + quote('报修处理'), token=ADMIN)
+        check('阶段筛选后总量=1', code == 200 and rf.get('total') == 1, rf.get('total'))
+        check('阶段筛选不影响阶段统计全集', len(rf.get('byStage') or []) == 3,
+              [x.get('name') for x in (rf.get('byStage') or [])])
 
     # ---------- 汇总 ----------
     ok = sum(results)

@@ -172,6 +172,7 @@ try:
     for bad in (0, -1, 1.5, 'abc', '2.0', True):
         bad_state = json.loads(json.dumps(st))
         bad_state.pop('rev', None)
+        bad_state['baseRev'] = st['rev']   # 已有数据必须带版本号
         next(t for t in bad_state['tickets'] if t['no'] == 'P-001')['partsItems'][0]['qty'] = bad
         code, d = req('/api/state', token=admin, data=bad_state)
         check('TC-44 qty=%r → 400' % bad, code == 400, (code, d))
@@ -180,6 +181,7 @@ try:
 
     # 明细超 20 条 → 400
     bad_state = json.loads(json.dumps(st)); bad_state.pop('rev', None)
+    bad_state['baseRev'] = st['rev']   # 已有数据必须带版本号
     next(t for t in bad_state['tickets'] if t['no'] == 'P-001')['partsItems'] = [
         {'name': '配件%d' % i, 'qty': 1} for i in range(21)]
     code, d = req('/api/state', token=admin, data=bad_state)

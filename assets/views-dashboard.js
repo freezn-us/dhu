@@ -5,15 +5,19 @@
 
   function todayData() {
     var today = U.todayStr();
-    var list = S.getState().tickets.filter(function (t) { return S.fmtDate(t.createdAt) === today; });
+    var list = [], closed = 0, pending = 0, following = 0;
     var open = ['new', 'assigned', 'processing'];
+    S.getState().tickets.forEach(function (t) {
+      // 数量不需要排序；一次遍历同时完成今日与待跟进聚合。
+      if (S.isFollow(t)) following++;
+      if (S.fmtDate(t.createdAt) !== today) return;
+      list.push(t);
+      if (t.status === 'closed') closed++;
+      if (open.indexOf(t.status) >= 0) pending++;
+    });
     return {
-      list: list,
-      total: list.length,
-      closed: list.filter(function (t) { return t.status === 'closed'; }).length,
-      pending: list.filter(function (t) { return open.indexOf(t.status) >= 0; }).length,
-      following: S.waitingRepairs().length,
-      patrol: S.patrolSummary(today)
+      list: list, total: list.length, closed: closed, pending: pending,
+      following: following, patrol: S.patrolSummary(today)
     };
   }
 
@@ -29,8 +33,9 @@
 
   function wallHtml() {
     var st = S.getState();
-    var open = {};
+    var open = {}, faults = 0;
     st.tickets.forEach(function (t) {
+      if (t.status === 'new') faults++;
       if (['new', 'assigned', 'processing', 'waiting'].indexOf(t.status) < 0) return;
       open[t.room] = open[t.room] || [];
       open[t.room].push(t);
@@ -71,7 +76,6 @@
     }).join('');
     var normal = rooms.filter(function (r) { return !(open[r.no] || []).length; }).length;
     var doing = rooms.length - normal;
-    var faults = st.tickets.filter(function (t) { return t.status === 'new'; }).length;
     return (body || '<div class="empty-mini">暂无启用的教室</div>') +
       '<div class="legend"><span><i style="background:#e6f7d9"></i>正常 ' + normal + '</span>' +
       '<span><i style="background:#ffe1b3"></i>处理中 ' + doing + '</span>' +

@@ -265,6 +265,9 @@
         var isPat = S.isPatrolLog(t);
         var bld = bldOf(t);
         var owners = (t.assignee || '') + (t.helpers ? '，' + t.helpers : '');
+        var taskFull = t.summary || t.desc || '';
+        var actionFull = t.action || '';
+        var remarkFull = t.remark || '';
         var acts;
         if (isPat) {
           acts = '<button class="ico-btn ok" title="巡检已确认" onclick="event.stopPropagation();Views.dailyLog.patrolDone()">' + U.icon('check', 13) + '</button>';
@@ -281,11 +284,11 @@
           '<td class="added-cell">' + S.esc(S.fmtDT(t.addedAt || t.createdAt)) + '</td>' +
           '<td class="room-cell' + (t.room ? '' : ' empty') + '">' + (t.room ? S.esc(t.room) : '—') + '</td>' +
           '<td class="stage-cell" style="font-size:12px;color:' + (t.stage ? '#5a6472' : '#c9cdd4') + '">' + S.esc(t.stage || '未标注') + '</td>' +
-          '<td class="task-cell">' + S.esc(t.summary || t.desc) + '</td>' +
+          '<td class="task-cell" title="' + S.esc(taskFull) + '">' + S.esc(S.clip(taskFull, 6)) + '</td>' +
           '<td>' + (isPat ? '<span class="ftag ft-ok">正常</span>' : ftagHtml(t.fault)) + '</td>' +
-          '<td class="res-tx">' + (t.action ? S.esc(t.action) : '<span style="color:#c9cdd4">—</span>') + '</td>' +
+          '<td class="res-tx" title="' + S.esc(actionFull) + '">' + (actionFull ? S.esc(S.clip(actionFull, 6)) : '<span style="color:#c9cdd4">—</span>') + '</td>' +
           '<td class="owners">' + S.esc(owners || '—') + '</td>' +
-          '<td class="note-cell">' + (t.remark ? S.esc(t.remark) : '') + '</td>' +
+          '<td class="note-cell" title="' + S.esc(remarkFull) + '">' + S.esc(S.clip(remarkFull, 6)) + '</td>' +
           '<td onclick="event.stopPropagation()"><div class="row-acts">' + acts + '</div></td></tr>';
       });
     }

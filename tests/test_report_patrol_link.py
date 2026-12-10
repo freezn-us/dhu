@@ -38,6 +38,9 @@ PORT = free_port()
 TMP_DIR = tempfile.mkdtemp(prefix='dhu_patrol_')
 DB = os.path.join(TMP_DIR, 'dhu_ops.db')
 LOG = os.path.join(TMP_DIR, 'server.log')
+# 测试隔离：临时目录生成有效试用授权，避免命中项目根目录的跨机器失效授权导致只读
+sys.path.insert(0, ROOT)
+__import__('license_key')._make_trial(TMP_DIR)
 env = os.environ.copy()
 env['DHU_OPS_PORT'] = str(PORT)
 env['DHU_OPS_DB'] = DB

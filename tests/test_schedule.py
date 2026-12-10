@@ -95,6 +95,12 @@ def parser_checks():
 
 
 def start_server(port, db, log):
+    # 授权随临时数据库隔离，避免项目目录中的旧授权/签名影响接口回归。
+    lic = os.environ.get('DHU_OPS_TEST_LICENSE')
+    if lic:
+        shutil.copyfile(lic, os.path.join(os.path.dirname(db), 'license.json'))
+    else:
+        __import__('license_key')._make_trial(os.path.dirname(db))
     env = os.environ.copy()
     env['DHU_OPS_PORT'] = str(port)
     env['DHU_OPS_DB'] = db
@@ -185,9 +191,9 @@ def api_checks():
     check('import 200', code == 200 and len(imp.get('imported') or []) == 2, (code, imp))
     code, days = req('/api/schedule/days?from=2026-11-01&to=2026-11-30', token)
     check('days 200/2', code == 200 and len(days.get('days', [])) == 2, days)
-    check('days 11-01 borrow minutes', days['days'][0]['borrow_minutes'] == 5940, days['days'][0])
-    check('days 11-02 class minutes', days['days'][1]['class_minutes'] == 30375, days['days'][1])
-    check('days total minutes', sum(x['total_minutes'] for x in days['days']) == 37215, days['days'])
+    check('days 11-01 borrow count', days['days'][0]['borrow_count'] == 132, days['days'][0])
+    check('days 11-02 class count', days['days'][1]['class_count'] == 675, days['days'][1])
+    check('days total minutes', days['summary']['total_minutes'] == 37215, days['summary'])
     check('days used rooms', 0 < days['summary']['used_rooms'] <= 160, days.get('summary'))
     code, day = req('/api/schedule/day?date=2026-11-02', token)
     check('day 200/160', code == 200 and len(day.get('rooms', [])) == 160, code)

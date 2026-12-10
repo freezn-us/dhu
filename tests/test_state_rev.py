@@ -111,9 +111,41 @@ try:
     code, d = req('/api/state', token=token)
     check('409 未污染数据', d['tickets'][0]['desc'] == '正确版本写入' and d.get('rev') == 2, '')
 
-    legacy = {'v': 2, 'tickets': [], 'patrols': [], 'settings': {}}  # 不带 baseRev 的旧客户端
+    # 旧客户端（不带 baseRev）不再允许整份覆盖：拒绝并下发最新状态，
+    # 避免页面未刷新/缓存旧 JS 时把别人期间新增的日志整批删掉。
+    legacy = {'v': 2, 'tickets': [], 'patrols': [], 'settings': {}}
     code, d = req('/api/state', token=token, data=legacy)
-    check('旧客户端兼容保存 rev=3', code == 200 and d.get('rev') == 3, d)
+    check('旧客户端无版本号写入被拒绝', code == 409 and d.get('conflict') is True, code)
+
+    code, d = req('/api/state', token=token)
+    check('拒绝后日志未被清空', len(d.get('tickets', [])) == 1 and d.get('rev') == 2, d.get('rev'))
+
+    st4 = json.loads(json.dumps(d))
+    st4.pop('rev', None)
+    st4['baseRev'] = 2
+    st4['tickets'][0]['desc'] = '带版本号继续保存'
+    code, d = req('/api/state', token=token, data=st4)
+    check('带版本号可继续保存 rev=3', code == 200 and d.get('rev') == 3, d)
+
+    # 编号顶替保护：同一编号换成另一条记录（uid 不同）必须拒绝，避免巡检日志顶替普通日志
+    code, latest = req('/api/state', token=token)
+    hijack = json.loads(json.dumps(latest))
+    hijack.pop('rev', None)
+    hijack['baseRev'] = latest['rev']
+    hijack['tickets'][0]['uid'] = 'T-OTHER-RECORD'
+    hijack['tickets'][0]['desc'] = '另一条巡检日志'
+    code, d = req('/api/state', token=token, data=hijack)
+    check('同号不同 uid 被拒绝覆盖', code == 409 and d.get('replacedNos'), (code, d))
+    code, d = req('/api/state', token=token)
+    check('编号顶替被拒后原日志未被改写',
+          d['tickets'][0]['desc'] == '带版本号继续保存' and d['tickets'][0]['uid'] != 'T-OTHER-RECORD', '')
+
+    edit = json.loads(json.dumps(d))
+    edit.pop('rev', None)
+    edit['baseRev'] = d['rev']
+    edit['tickets'][0]['desc'] = '同号同一记录正常编辑'
+    code, d = req('/api/state', token=token, data=edit)
+    check('同号同 uid 正常编辑放行', code == 200, (code, d))
 
     code, d = req('/api/state', token=token, raw_body=b'{bad json')
     check('坏 JSON 返回 400 JSON', code == 400 and isinstance(d, dict) and d.get('error'), d)

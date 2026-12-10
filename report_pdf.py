@@ -4,6 +4,7 @@
 {
   from, to, tx, days, org, analysis,
   kpi: {total, closed, open, avgDispatch, avgArrive, avgHandle, avgClose, slaRate, satisfaction, urgent},
+  stages: [{name, count, urgent, closed, color}],
   types: [{name, count, ratio, color}],
   buildings: [{name, count}],
   rooms: [{name, count}],
@@ -208,9 +209,40 @@ def build_report_pdf(p):
         ]))
         story.append(box)
 
+    # 阶段统计（固定按日期区间汇总全部阶段，不受阶段筛选影响）
+    stages = p.get('stages') or []
+    if stages:
+        story.append(Paragraph('二、阶段统计', S['h2']))
+        total_stage = sum((x.get('count') or 0) for x in stages) or 1
+        stage_rows = [[Paragraph('阶段', S['cellb']), Paragraph('日志数', S['cellb_r']),
+                       Paragraph('占比', S['cellb_r']), Paragraph('紧急', S['cellb_r']),
+                       Paragraph('已完成', S['cellb_r'])]]
+        for x in stages:
+            cnt = x.get('count') or 0
+            stage_rows.append([
+                Paragraph(escape(str(x.get('name') or '未标注')), S['cell']),
+                Paragraph(str(cnt), S['cell_r']),
+                Paragraph('%d%%' % round(cnt / total_stage * 100), S['cell_r']),
+                Paragraph(str(x.get('urgent') or 0), S['cell_r']),
+                Paragraph(str(x.get('closed') or 0), S['cell_r']),
+            ])
+        stage_tbl = LongTable(stage_rows,
+                              colWidths=[content_w - 240, 60, 50, 60, 70], repeatRows=1)
+        stage_tbl.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), HEAD_BG),
+            ('LINEBELOW', (0, 0), (-1, -1), 0.4, LINE),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('ALIGN', (1, 0), (-1, -1), 'RIGHT'),
+            ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+        ]))
+        story.append(stage_tbl)
+        story.append(Paragraph('合计 %s 条；本表固定统计所选日期内的全部阶段。' % total_stage, S['note']))
+        story.append(Spacer(1, 4))
+
     # 三、故障类型
     types = p.get('types') or []
-    story.append(Paragraph('二、故障类型分布', S['h2']))
+    story.append(Paragraph('三、故障类型分布', S['h2']))
     rows = [[Paragraph('故障类型', S['cellb']), Paragraph('数量', S['cellb_r']),
              Paragraph('占比', S['cellb_r']), Paragraph('', S['cellb'])]]
     max_cnt = types[0]['count'] if types else 1
@@ -238,7 +270,7 @@ def build_report_pdf(p):
     trend = p.get('trend') or []
     total_cnt = sum((t.get('count') or 0) for t in trend)
     if trend:
-        story.append(Paragraph('三、工单趋势走势', S['h2']))
+        story.append(Paragraph('四、工单趋势走势', S['h2']))
         # 趋势条形图：把日期简化为 MM-DD，按日显示
         max_trend = max((t.get('count') or 0) for t in trend) if trend else 1
         # 如果日期太多（>25天），先合并到"周"粒度避免过密
@@ -313,7 +345,7 @@ def build_report_pdf(p):
     # 四、工单状态分布
     statuses = p.get('statuses') or []
     if statuses:
-        story.append(Paragraph('四、工单状态分布', S['h2']))
+        story.append(Paragraph('五、工单状态分布', S['h2']))
         rows_st = [[Paragraph('状态', S['cellb']), Paragraph('数量', S['cellb_r']),
                     Paragraph('占比', S['cellb_r']), Paragraph('', S['cellb'])]]
         max_st = statuses[0].get('count', 1) if statuses else 1
@@ -342,7 +374,7 @@ def build_report_pdf(p):
     # 五、教室分布 TOP 10
     rooms = p.get('rooms') or []
     if rooms:
-        story.append(Paragraph('五、教室分布 TOP 10', S['h2']))
+        story.append(Paragraph('六、教室分布 TOP 10', S['h2']))
         room_rows = [[Paragraph('排名', S['cellb_c']), Paragraph('教室', S['cellb']),
                       Paragraph('工单数', S['cellb_r']), Paragraph('占比', S['cellb_r']),
                       Paragraph('', S['cellb'])]]
@@ -382,7 +414,7 @@ def build_report_pdf(p):
     # 六、楼栋完整分布
     buildings = p.get('buildings') or []
     if buildings:
-        story.append(Paragraph('六、楼栋完整分布', S['h2']))
+        story.append(Paragraph('七、楼栋完整分布', S['h2']))
         bld_rows = [[Paragraph('排名', S['cellb_c']), Paragraph('楼栋', S['cellb']),
                      Paragraph('工单数', S['cellb_r']), Paragraph('占比', S['cellb_r']),
                      Paragraph('', S['cellb'])]]
@@ -421,7 +453,7 @@ def build_report_pdf(p):
 
     # 七、工程师工作量
     engineers = p.get('engineers') or []
-    story.append(Paragraph('七、工程师工作量', S['h2']))
+    story.append(Paragraph('八、工程师工作量', S['h2']))
     ers = [[Paragraph('工程师', S['cellb']), Paragraph('处理', S['cellb_r']), Paragraph('已处理', S['cellb_r']),
             Paragraph('已记录', S['cellb_r']), Paragraph('平均处理（分）', S['cellb_r']), Paragraph('满意度', S['cellb_r'])]]
     for e in engineers:
@@ -448,7 +480,7 @@ def build_report_pdf(p):
     # 八、排课使用统计（与工单统计共用日期，不套用阶段筛选）
     schedule = p.get('schedule')
     if isinstance(schedule, dict):
-        story.append(Paragraph('八、排课使用统计', S['h2']))
+        story.append(Paragraph('九、排课使用统计', S['h2']))
         story.append(Paragraph('已导入 %s / 所选 %s 天；仅统计普通教室，未导入日期不参与计算。' % (
             schedule.get('imported_days') or 0, schedule.get('selected_days') or 0), S['note']))
         if schedule.get('imported_days'):

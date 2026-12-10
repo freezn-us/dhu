@@ -225,9 +225,10 @@
       '将删除当前页 <b>' + nos.length + '</b> 间教室：' + U.esc(nos.slice(0, 10).join('、')) + (nos.length > 10 ? ' 等' : '') +
       '。<br><br>仅删除教室档案，历史日志与设备台账不受影响，且无法撤销。确定删除？',
       function () {
-        var n = S.removeRooms(nos);
-        U.toast('已删除 ' + n + ' 间教室', 'ok');
-        window.App.render();
+        S.removeRooms(nos).then(function (n) {
+          U.toast('已删除 ' + n + ' 间教室', 'ok');
+          window.App.render();
+        }).catch(function (e) { U.toast(e.message, 'err'); });
       }, '删除', true);
   }
 
@@ -238,9 +239,10 @@
     U.confirm('清空教室档案',
       '将删除<b>全部 ' + total + '</b> 间教室（含停用）。历史日志与设备台账会保留，但会失去与教室的对应关系，且无法撤销。确定清空？',
       function () {
-        var n = S.removeRooms(null);
-        U.toast('已清空 ' + n + ' 间教室', 'ok');
-        window.App.render();
+        S.removeRooms(null).then(function (n) {
+          U.toast('已清空 ' + n + ' 间教室', 'ok');
+          window.App.render();
+        }).catch(function (e) { U.toast(e.message, 'err'); });
       }, '清空全部', true);
   }
 
@@ -254,9 +256,10 @@
       '将删除当前页 <b>' + ids.length + '</b> 台设备：' + U.esc(preview) + (list.length > 8 ? ' 等' : '') +
       '。<br><br>删除后无法撤销。确定删除？',
       function () {
-        var n = S.removeDevices(ids);
-        U.toast('已删除 ' + n + ' 台设备', 'ok');
-        window.App.render();
+        S.removeDevices(ids).then(function (n) {
+          U.toast('已删除 ' + n + ' 台设备', 'ok');
+          window.App.render();
+        }).catch(function (e) { U.toast(e.message, 'err'); });
       }, '删除', true);
   }
 
@@ -267,9 +270,10 @@
     U.confirm('清空设备台账',
       '将删除<b>全部 ' + total + '</b> 台设备，无法撤销。确定清空？',
       function () {
-        var n = S.removeDevices(null);
-        U.toast('已清空 ' + n + ' 台设备', 'ok');
-        window.App.render();
+        S.removeDevices(null).then(function (n) {
+          U.toast('已清空 ' + n + ' 台设备', 'ok');
+          window.App.render();
+        }).catch(function (e) { U.toast(e.message, 'err'); });
       }, '清空全部', true);
   }
 

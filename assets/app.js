@@ -124,10 +124,12 @@
   function firstAllowedRoute() {
     for (var i = 0; i < NAV.length; i++) {
       for (var j = 0; j < NAV[i].items.length; j++) {
+        // 排课查询对所有登录用户开放，但不作为零业务权限账号的默认落点。
+        if (NAV[i].items[j][0] === 'schedule') continue;
         if (canView(NAV[i].items[j][0])) return NAV[i].items[j][0];
       }
     }
-    return 'dashboard';
+    return '';
   }
 
   function render() {
@@ -135,6 +137,14 @@
     // 路由权限守卫：无权限时跳转到第一个可访问页面
     if (!canView(currentRoute)) {
       var fallback = firstAllowedRoute();
+      if (!fallback) {
+        buildNav();
+        buildMobileNav();
+        document.getElementById('crumb').innerHTML = '系统 / <b>暂无访问权限</b>';
+        document.title = '暂无访问权限 — 东华大学多媒体教室运维系统';
+        document.getElementById('view').innerHTML = '<div class="card"><div class="empty"><h3>暂无访问权限</h3><p>当前账号没有业务页面权限，请联系管理员开通权限。</p><p>排课查询仍可从左侧进入。</p></div></div>';
+        return;
+      }
       if (fallback !== currentRoute) {
         location.hash = '#/' + fallback;
         return;
@@ -145,7 +155,9 @@
       lastAuditRoute = currentRoute;
       Store.audit('页面', '访问页面', TITLES[currentRoute][1], '');
     }
-    try { Store.ensurePatrols(); } catch (e) {}
+    if (Store.hasPermission('dashboard') || Store.hasPermission('daily-log') || Store.hasPermission('patrol')) {
+      try { Store.ensurePatrols(); } catch (e) {}
+    }
     setActive(currentRoute);
     buildNav();
     var view = window.Views[currentRoute];
@@ -203,6 +215,8 @@
     }
     // Store 内部保存失败/恢复时主动刷新顶部指示器，不必等下一次页面渲染
     document.addEventListener('dhu-save-state', updateSaveState);
+    // 并发冲突自动合并后，重绘当前页面让用户看到合并后的真实数据
+    document.addEventListener('dhu-state-merged', function () { render(); updateSaveState(); });
     window.addEventListener('hashchange', function () { UI.closeDrawer(); render(); });
     document.getElementById('mask').addEventListener('click', UI.closeDrawer);
     document.getElementById('modal-mask').addEventListener('click', function (e) {
@@ -264,7 +278,9 @@
     }).catch(function () { bootApp(); });
   }
   function bootApp() {
-    try { Store.ensurePatrols(); } catch (e) {}
+    if (Store.hasPermission('dashboard') || Store.hasPermission('daily-log') || Store.hasPermission('patrol')) {
+      try { Store.ensurePatrols(); } catch (e) {}
+    }
     buildMobileNav();
     bind();
     // 无深链接时默认进入工作台；直接打开 #/daily-log 等链接时保留原路由

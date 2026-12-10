@@ -220,6 +220,13 @@
   function esc(s) {
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
+  // 表格摘要：压平换行/连续空白后按字符截断，超出部分用省略号
+  function clip(s, n) {
+    var t = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    var max = n || 6;
+    var chars = Array.from ? Array.from(t) : t.split('');
+    return chars.length > max ? chars.slice(0, max).join('') + '…' : t;
+  }
   function deepCopy(o) { return JSON.parse(JSON.stringify(o)); }
   function uid() { return 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 
@@ -305,6 +312,7 @@
         patrolItems: JSON.parse(JSON.stringify(PATROL_ITEM_DEFAULTS)),
         patrolNormalSummary: PATROL_SUMMARY_DEFAULT,
         patrolNormalAction: PATROL_ACTION_DEFAULT,
+        patrolDurationMin: 20,
         rooms: (global.DHU_ROOMS || []).map(function (r) { return { no: r.no, capacity: r.capacity, building: r.building, zone: 'A区', roomType: '多媒体教室', active: true }; }),
         // 课时统计范围：报表层按此规则重新判定教室归属，纯配置即可纳入机房/新楼栋，无需重导 PDF。
         // zones[].match 为教室名正则；zone 为归属分组（多媒体教室 / 机房 / 自定义）；enabled 控制是否计入课时。
@@ -556,6 +564,7 @@
   var saveRetryTimer = null;    // 失败后的自动重试定时器
   var saveRetryCount = 0;       // 本轮连续失败次数（成功或用户再次编辑后清零）
   var SAVE_RETRY_LIMIT = 6;     // 自动重试上限，之后等待用户手动重试
+  var conflictMergeCount = 0;   // 单次保存中自动合并冲突的次数上限，防止持续并发时死循环
 
   // 保存状态变化时通知界面（顶部“已同步/保存失败”指示器即时刷新）
   function emitSaveState() {
@@ -610,6 +619,28 @@
     }, delay);
   }
 
+  // 页面隐藏/关闭前把尚未发出的快照尽量送达，避免“填完立刻关页面”丢最后一步操作。
+  function flushPendingSave() {
+    if (!pendingSnapshot || !getToken()) return;
+    var payload = deepCopy(pendingSnapshot);
+    if (serverRev != null) payload.baseRev = serverRev;
+    delete payload.rev;
+    pendingSnapshot = null;
+    try {
+      fetch('/api/state', {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify(payload), keepalive: true
+      }).catch(function () {});
+    } catch (e) {}
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('pagehide', flushPendingSave);
+    window.addEventListener('beforeunload', flushPendingSave);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') flushPendingSave();
+    });
+  }
+
   // 供“保存失败”指示器点击时手动重试
   function retrySave() {
     if (!pendingSnapshot) {
@@ -621,27 +652,58 @@
     pumpSave();
   }
 
-  // 冲突时把本地独有记录并入服务端最新数据；同编号以本地为准（本机刚做的修改）
-  function mergeConflict(local, remote) {
-    var merged = deepCopy(remote);
-    function mergeList(key, idKey) {
+  // 在“已占用编号集合”下为某天分配下一个编号（只计算，不写入 state）
+  function nextNoFrom(used, dateStr) {
+    var dk = (dateStr || fmtDate(nowLocal())).replace(/-/g, '').slice(0, 8);
+    var max = 0;
+    Object.keys(used || {}).forEach(function (no) {
+      var m = String(no || '').match(/(?:BX|WL)-(\d{8})-(\d+)/);
+      if (m && m[1] === dk) max = Math.max(max, parseInt(m[2], 10));
+    });
+    var seq = max + 1, no;
+    do { no = 'WL-' + dk + '-' + pad(seq++); } while (used && used[no]);
+    return no;
+  }
+
+  // 冲突合并：以服务端最新数据为准，绝不覆盖他人已存在的记录。
+  // 本地新增（远端没有该编号）并入；同编号但 uid 不同说明是另一条新记录，
+  // 自动改号后保留；同一巡视任务（patrolId）在远端已有日志时不再重复并入。
+  function mergeConflictSafe(local, remote) {
+    var merged = deepCopy(remote || {});
+    var renumbered = [];
+    ['tickets', 'patrols'].forEach(function (key) {
+      var idKey = key === 'tickets' ? 'no' : 'id';
       var rlist = Array.isArray(merged[key]) ? merged[key] : [];
       var llist = Array.isArray(local[key]) ? local[key] : [];
-      var seen = {};
-      rlist.forEach(function (x) { if (x && x[idKey] != null) seen[x[idKey]] = true; });
-      var out = rlist.slice();
+      var byId = {}, used = {}, remotePatrolIds = {};
+      rlist.forEach(function (x) {
+        if (x && x[idKey] != null) { byId[x[idKey]] = x; used[x[idKey]] = true; }
+        if (key === 'tickets' && x && x.patrolId) remotePatrolIds[x.patrolId] = true;
+      });
+      var extra = [];
       llist.forEach(function (x) {
         if (!x || x[idKey] == null) return;
-        if (!seen[x[idKey]]) { out.push(deepCopy(x)); seen[x[idKey]] = true; return; }
-        for (var i = 0; i < out.length; i++) {
-          if (out[i] && out[i][idKey] === x[idKey]) { out[i] = deepCopy(x); break; }
+        var id = x[idKey];
+        var r = byId[id];
+        if (!r) { extra.push(deepCopy(x)); used[id] = true; return; }
+        if (key === 'tickets' && x.patrolId && remotePatrolIds[x.patrolId]) return;
+        if (key === 'tickets' && r.uid && x.uid && r.uid !== x.uid) {
+          var newNo = nextNoFrom(used, fmtDate(x.createdAt));
+          var copy = deepCopy(x);
+          copy.no = newNo;
+          copy.uid = uid();
+          copy.remark = (copy.remark ? copy.remark + '；' : '') + '并发编号冲突，系统自动改为 ' + newNo;
+          copy.timeline = (copy.timeline || []).concat([{
+            at: isoLocal(nowLocal()), text: '并发编号冲突，系统自动编号 ' + newNo, by: '系统', type: 'renumber'
+          }]);
+          extra.push(copy);
+          used[newNo] = true;
+          renumbered.push({ from: id, to: newNo });
         }
       });
-      merged[key] = out;
-    }
-    mergeList('tickets', 'no');
-    mergeList('patrols', 'id');
-    return merged;
+      merged[key] = extra.concat(rlist);
+    });
+    return { merged: merged, renumbered: renumbered };
   }
 
   function postState(attempt, snapshot) {
@@ -659,15 +721,39 @@
           return Promise.reject({ keep: false, retry: false });
         }
         if (res.status === 409) {
-          // 版本冲突：禁止静默合并。服务端已做事务化 + 条件更新，
-          // 自动合并会把别人的处置流水覆盖掉；保留本地快照，提示用户刷新。
-          storageOK = false;
-          lastError = '数据已被其他客户端更新，请刷新页面后重试（本次修改已保留，未覆盖他人数据）';
-          return Promise.reject({ keep: true, retry: false, conflict: true });
+          return res.json().then(function (d) {
+            // 版本冲突：以服务端最新数据为准做“只增不改”的安全合并——
+            // 远端已有记录一律不覆盖；本地新增按编号并入，撞号则自动改号。
+            // 这样既不会丢掉本机刚填的日志，也不会抹掉别人刚做的处置。
+            if (d && d.state && typeof d.state === 'object' && typeof d.rev === 'number' &&
+                conflictMergeCount < 3) {
+              conflictMergeCount++;
+              var mr = mergeConflictSafe(state, d.state);
+              state = mr.merged;
+              serverRev = d.rev;
+              pendingSnapshot = deepCopy(state);
+              storageOK = false;
+              lastError = mr.renumbered.length
+                ? ('检测到并发编号冲突，已自动改号保存：' +
+                   mr.renumbered.map(function (x) { return x.from + ' → ' + x.to; }).join('、'))
+                : '检测到其他客户端更新，已合并最新数据并保留你新增的记录（他人已更新的记录以最新为准）';
+              try { if (window.UI && window.UI.toast) window.UI.toast(lastError, 'warn'); } catch (e) {}
+              try { document.dispatchEvent(new Event('dhu-state-merged')); } catch (e) {}
+              return; // resolve 后由 pumpSave 用新版本号重新提交
+            }
+            storageOK = false;
+            lastError = '数据已被其他客户端更新，请刷新页面后重试（本次修改已保留，未覆盖他人数据）';
+            return Promise.reject({ keep: true, retry: false, conflict: true });
+          }, function () {
+            storageOK = false;
+            lastError = '数据已被其他客户端更新，请刷新页面后重试（本次修改已保留）';
+            return Promise.reject({ keep: true, retry: false, conflict: true });
+          });
         }
         if (res.ok) {
           return res.json().then(function (d) {
             if (d && typeof d.rev === 'number') serverRev = d.rev;
+            conflictMergeCount = 0;
             storageOK = true; lastError = '';
           }, function () { storageOK = true; lastError = ''; });
         }
@@ -729,6 +815,9 @@
     }
     if (!s.patrolNormalSummary) s.patrolNormalSummary = PATROL_SUMMARY_DEFAULT;
     if (!s.patrolNormalAction) s.patrolNormalAction = PATROL_ACTION_DEFAULT;
+    var dur = parseInt(s.patrolDurationMin, 10);
+    if (isNaN(dur) || dur < 0) dur = 20;
+    s.patrolDurationMin = Math.min(1440, dur);
   }
 
   function syncPatrolConfig() {
@@ -749,8 +838,12 @@
   }
 
   function applyRemote(obj) {
+    var scoped = obj.__scoped === true;
     state = obj;
     serverRev = (typeof obj.rev === 'number') ? obj.rev : null;
+    // 读取投影省略的域仅在本地以空值占位；写回时服务端会恢复真实的隐藏域。
+    if (!Array.isArray(state.tickets)) state.tickets = [];
+    if (!Array.isArray(state.patrols)) state.patrols = [];
     // 配置兜底
     state.settings = state.settings || {};
     if (!Array.isArray(state.settings.roles) || !state.settings.roles.length) state.settings.roles = ROLE_DEFAULTS.slice();
@@ -812,7 +905,7 @@
     // 资产档案与知识库兜底（旧版本数据没有这两个字段）
     if (!state.assets || !Array.isArray(state.assets.devices)) state.assets = { devices: [] };
     if (!state.kb || !Array.isArray(state.kb.articles)) {
-      state.kb = { articles: seedArticles() };
+      state.kb = { articles: scoped ? [] : seedArticles() };
     }
     delete state.settings.users; // 账号只在服务端
     migrate(state);
@@ -846,8 +939,8 @@
         if (obj && obj.__mustChange) {
           return refreshMe().then(function () { return sessionUser; }, function () { return sessionUser; });
         }
-        if (!obj || !Array.isArray(obj.tickets)) {
-          // 服务端首次为空：生成演示数据并推回
+        if (!obj || (!obj.__scoped && !Array.isArray(obj.tickets))) {
+          // 仅完整状态客户端可在空库时生成演示数据；受限投影绝不能触发播种写回。
           seedDemo();
           save();
         } else {
@@ -863,22 +956,25 @@
     var changed = false;
     if (!Array.isArray(obj.patrols)) { obj.patrols = []; changed = true; }
     (obj.tickets || []).forEach(function (t) {
+      // 只在字段确实缺失补齐时才标记变更：否则每次打开/刷新页面都会整库回写，
+      // 让其他客户端正在编辑的保存因版本号变化而冲突。
+      var rowChanged = false;
       if (t.no && /^BX-/.test(t.no)) {
         var newNo = 'WL-' + t.no.slice(3);
-        if (!obj.tickets.some(function (x) { return x.no === newNo; })) t.no = newNo;
+        if (!obj.tickets.some(function (x) { return x.no === newNo; })) { t.no = newNo; rowChanged = true; }
       }
-      if (!t.period) t.period = periodOf(t.createdAt);
-      if (!t.logType) t.logType = t.source === '巡检' ? 'patrol' : 'repair';
-      if (!t.summary) t.summary = t.desc || '';
-      if (!t.detail) t.detail = '';
+      if (!t.period) { t.period = periodOf(t.createdAt); rowChanged = true; }
+      if (!t.logType) { t.logType = t.source === '巡检' ? 'patrol' : 'repair'; rowChanged = true; }
+      if (!t.summary) { t.summary = t.desc || ''; rowChanged = true; }
+      if (t.detail == null) { t.detail = ''; rowChanged = true; }
       if (t.durationMin == null) {
         var hm = minutesBetween(t.arrivedAt, t.resolvedAt);
         t.durationMin = hm == null ? 0 : hm;
+        rowChanged = true;
       }
-      if (t.devices == null) t.devices = t.device || '';
-      if (t.helpers == null) t.helpers = '';
-      if (t.logType == null) t.logType = 'repair';
-      changed = true;
+      if (t.devices == null) { t.devices = t.device || ''; rowChanged = true; }
+      if (t.helpers == null) { t.helpers = ''; rowChanged = true; }
+      if (rowChanged) changed = true;
     });
     if (obj.v !== VERSION || changed) obj.v = VERSION;
     // 排班兜底
@@ -1219,7 +1315,8 @@
     if (input.assignee) helpers = helpers.filter(function (x) { return x !== input.assignee; });
     helpers = helpers.join('，');
     var t = {
-      no: no, createdAt: created, addedAt: input.addedAt || isoLocal(nowLocal()),
+      no: no, uid: input.uid || uid(), patrolId: input.patrolId || '',
+      createdAt: created, addedAt: input.addedAt || isoLocal(nowLocal()),
       caller: input.caller || '未登记', phone: input.phone || '',
       room: input.room, building: building, device: input.device || '',
       devices: input.device || '', fault: input.fault, symptom: input.symptom || '', desc: input.desc, summary: input.desc, detail: '',
@@ -1257,7 +1354,7 @@
     var duration = input.durationMin == null ? 20 : Math.max(0, parseInt(input.durationMin, 10) || 0);
     var resolvedAt = input.resolvedAt || addMin(created, duration);
     var t = {
-      no: no, createdAt: created,
+      no: no, uid: input.uid || uid(), patrolId: input.patrolId || '', createdAt: created,
       // addedAt：真实添加到系统的时刻（区别于 createdAt 的时段起始时间）
       addedAt: input.addedAt || isoLocal(nowLocal()),
       caller: input.caller || (input.source === '巡检' ? '巡检记录' : '现场记录'),
@@ -1500,20 +1597,38 @@
     var cfg = st.settings || {};
     var normalSummary = fillPatrolText(cfg.patrolNormalSummary || PATROL_SUMMARY_DEFAULT, p, PATROL_ITEMS.length, task.date);
     var normalAction = fillPatrolText(cfg.patrolNormalAction || PATROL_ACTION_DEFAULT, p, PATROL_ITEMS.length, task.date);
-    var log = addLog({
-      date: task.date, period: task.period, createdAt: periodStart(task.date, task.period),
-      room: rooms.length === 1 ? rooms[0] : '',
-      building: task.building || (rooms.length ? buildingOf(rooms[0]) : ''),
-      fault: '服务类', logType: 'patrol', source: '巡检',
-      summary: allPass ? normalSummary : (p.name + '巡检发现 ' + fails.length + ' 项异常' + abnormalExtra),
-      desc: p.patrol,
-      detail: PATROL_ITEMS.map(function (it) {
-        return it.name + '：' + (task.results[it.key] === 'fail' ? '异常' : '正常');
-      }).join('；') + (task.abnormal ? '；异常说明：' + task.abnormal : ''),
-      action: allPass ? normalAction : ('已记录异常并转报修：' + (task.abnormal || fails.map(function (f) { return f.name; }).join('、')) + abnormalExtra),
-      assignee: task.by, durationMin: 20, solved: allPass,
-      remark: task.remark, operator: task.by
-    });
+    var patrolSummaryText = allPass ? normalSummary : (p.name + '巡检发现 ' + fails.length + ' 项异常' + abnormalExtra);
+    var patrolDetailText = PATROL_ITEMS.map(function (it) {
+      return it.name + '：' + (task.results[it.key] === 'fail' ? '异常' : '正常');
+    }).join('；') + (task.abnormal ? '；异常说明：' + task.abnormal : '');
+    var patrolActionText = allPass ? normalAction : ('已记录异常并转报修：' + (task.abnormal || fails.map(function (f) { return f.name; }).join('、')) + abnormalExtra);
+    // 幂等：同一巡视任务只对应一条巡检日志。多端同时补录或重复打卡时，
+    // 不再新增第二条去抢占当天编号，而是更新已有日志。
+    var log = (st.tickets || []).filter(function (t) {
+      return (t.patrolId && t.patrolId === task.id) || (task.logNo && t.no === task.logNo);
+    })[0];
+    if (log) {
+      log.patrolId = task.id;
+      log.summary = patrolSummaryText;
+      log.desc = p.patrol;
+      log.detail = patrolDetailText;
+      log.action = patrolActionText;
+      log.assignee = task.by;
+      log.solved = allPass;
+      log.remark = task.remark;
+    } else {
+      log = addLog({
+        date: task.date, period: task.period, createdAt: periodStart(task.date, task.period),
+        room: rooms.length === 1 ? rooms[0] : '',
+        building: task.building || (rooms.length ? buildingOf(rooms[0]) : ''),
+        fault: '服务类', logType: 'patrol', source: '巡检', patrolId: task.id,
+        summary: patrolSummaryText, desc: p.patrol, detail: patrolDetailText,
+        action: patrolActionText, assignee: task.by,
+        durationMin: (function () { var v = parseInt(cfg.patrolDurationMin, 10); return isNaN(v) ? 20 : Math.min(1440, Math.max(0, v)); })(),
+        solved: allPass,
+        remark: task.remark, operator: task.by
+      });
+    }
     task.logNo = log.no;
     // 有异常且选择了教室 → 每个教室生成一条待填报报修日志
     task.repairNos = [];
@@ -1678,7 +1793,8 @@
 
   function stats(from, to, stage) {
     var st = getState();
-    var list = st.tickets.filter(function (t) { return inRange(t.createdAt, from, to); });
+    var dateList = st.tickets.filter(function (t) { return inRange(t.createdAt, from, to); });
+    var list = dateList;
     if (stage === '__none__') list = list.filter(function (t) { return !t.stage; });
     else if (stage) list = list.filter(function (t) { return matchCategory(t, stage); });
     var total = list.length;
@@ -1735,6 +1851,18 @@
     var roomList = Object.keys(byRoom).map(function (k) { return { name: k, count: byRoom[k] }; })
       .sort(function (a, b) { return b.count - a.count; });
 
+    // 阶段统计固定按日期区间汇总全部阶段，与顶部阶段筛选解耦（离线兜底同理）。
+    var byStageMap = {};
+    dateList.forEach(function (t) {
+      var name = t.stage || '';
+      var e = byStageMap[name] || (byStageMap[name] = { name: name, count: 0, urgent: 0, closed: 0 });
+      e.count++;
+      if (t.urgency === '紧急') e.urgent++;
+      if (t.status === 'closed') e.closed++;
+    });
+    var stageList = Object.keys(byStageMap).map(function (k) { return byStageMap[k]; })
+      .sort(function (a, b) { return b.count - a.count; });
+
     var statusList = Object.keys(byStatus).map(function (k) {
       var s = STATUS[k] || {};
       return { name: s.label || k, key: k, count: byStatus[k], color: s.color || '#8f959e' };
@@ -1751,7 +1879,7 @@
       urgent: byUrg['紧急'] || 0,
       byStatus: byStatus, byType: byType, byBuilding: byBuilding, byUrg: byUrg,
       typeList: typeList, buildingList: buildingList, roomList: roomList,
-      statusList: statusList, trend: trend,
+      stageList: stageList, statusList: statusList, trend: trend,
       daily: daily,
       avgDispatch: avg(dispatchMins), avgArrive: avg(arriveMins), avgHandle: avg(handleMins), avgClose: avg(closeMins),
       satisfaction: sats.length ? (sats.reduce(function (a, b) { return a + b; }, 0) / sats.length) : null,
@@ -1760,16 +1888,20 @@
     };
   }
 
-  // 近 N 天逐日数据（含 0）
+  // 近 N 天逐日数据（含 0）：日志日期只解析一次，避免每天重复扫描全部日志。
   function dailySeries(days) {
     var st = getState();
+    var counts = {};
+    st.tickets.forEach(function (t) {
+      var key = fmtDate(t.createdAt);
+      if (key) counts[key] = (counts[key] || 0) + 1;
+    });
     var out = [];
     var today = nowLocal();
     for (var i = days - 1; i >= 0; i--) {
       var d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
       var key = dateKey(d);
-      var count = st.tickets.filter(function (t) { return fmtDate(t.createdAt) === key; }).length;
-      out.push({ date: key, label: pad(d.getMonth() + 1) + '/' + pad(d.getDate()), count: count });
+      out.push({ date: key, label: pad(d.getMonth() + 1) + '/' + pad(d.getDate()), count: counts[key] || 0 });
     }
     return out;
   }
@@ -1985,6 +2117,7 @@
       var sig = ticketSig(t);
       if (seen[sig]) { duplicates++; return; }   // 已存在的日志不再重复导入
       seen[sig] = true;
+      if (!t.uid) t.uid = uid();                  // 稳定身份：用于并发冲突时识别“同号不同记录”
       added.push(t);
     });
     st.tickets = added.concat(st.tickets);
@@ -2518,19 +2651,13 @@
     audit('配置', '删除教室', no, r ? ('所属楼宇 ' + (r.building || '未填写') + '；容量 ' + (r.capacity == null ? '未填写' : r.capacity)) : '');
   }
 
-  // 批量删除教室（nos 为空表示清空全部）；历史工单与设备台账不受影响
+  // 批量删除教室（nos 为 null 表示清空全部）；服务端基于最新状态原子删除。
   function removeRooms(nos) {
-    var st = getState();
-    var set = {};
-    (nos || []).forEach(function (n) { set[n] = 1; });
-    var before = st.settings.rooms.length;
-    st.settings.rooms = st.settings.rooms.filter(function (r) { return !set[r.no]; });
-    var n = before - st.settings.rooms.length;
-    if (n > 0) {
-      save();
-      audit('配置', '批量删除教室', '', '删除 ' + n + ' 间教室' + (nos && nos.length ? '（' + nos.slice(0, 20).join('、') + (nos.length > 20 ? ' 等' : '') + '）' : '（清空全部）'));
-    }
-    return n;
+    return apiSend('POST', '/api/assets/bulk-delete', {
+      target: 'rooms', ids: nos == null ? null : nos
+    }).then(function (d) {
+      return load().then(function () { return d.deleted; });
+    });
   }
 
   // ---------- 教室 / 设备档案 ----------
@@ -2604,18 +2731,11 @@
 
   // 批量删除设备（ids 为空表示清空全部）
   function removeDevices(ids) {
-    var st = getState();
-    var arr = devices();
-    var set = {};
-    (ids || []).forEach(function (id) { set[id] = 1; });
-    var before = arr.length;
-    st.assets.devices = arr.filter(function (d) { return !set[d.id]; });
-    var n = before - st.assets.devices.length;
-    if (n > 0) {
-      save();
-      audit('配置', '批量删除设备', '', '删除 ' + n + ' 台设备' + (ids && ids.length ? '' : '（清空全部）'));
-    }
-    return n;
+    return apiSend('POST', '/api/assets/bulk-delete', {
+      target: 'devices', ids: ids == null ? null : ids
+    }).then(function (d) {
+      return load().then(function () { return d.deleted; });
+    });
   }
 
   // 按启用的教室批量生成标准设备台账（同一教室同名设备不重复生成）
@@ -2821,26 +2941,31 @@
     return { total: list.length, soon: soon, expired: expired, repairing: repairing };
   }
 
-  // 教室档案：近 90 天工单、未闭环、健康分与设备数
+  // 教室档案：先按教室建立索引，再逐教室计算；输出顺序与逐项过滤/排序口径保持一致。
   function roomProfiles() {
     var st = getState();
     var since = Date.now() - 90 * 86400000;
     var devs = devices();
+    var ticketsByRoom = new Map(), deviceCount = new Map();
+    st.tickets.forEach(function (t) {
+      if (!ticketsByRoom.has(t.room)) ticketsByRoom.set(t.room, []);
+      ticketsByRoom.get(t.room).push(t);
+    });
+    devs.forEach(function (d) { deviceCount.set(d.room, (deviceCount.get(d.room) || 0) + 1); });
     return st.settings.rooms.map(function (r) {
-      var recent = st.tickets.filter(function (t) {
-        if (t.room !== r.no) return false;
+      var roomTickets = ticketsByRoom.get(r.no) || [];
+      var recent = roomTickets.filter(function (t) {
         var d = parseDT(t.createdAt);
         return d && d.getTime() >= since;
       });
       var open = recent.filter(function (t) { return ['new', 'assigned', 'processing', 'waiting'].indexOf(t.status) >= 0; });
       var score = Math.max(20, 100 - recent.length * 6 - open.length * 10);
       var level = score >= 85 ? 'good' : (score >= 70 ? 'watch' : 'risk');
-      var devCount = devs.filter(function (d) { return d.room === r.no; }).length;
-      var last = st.tickets.filter(function (t) { return t.room === r.no; })
+      var last = roomTickets.slice()
         .sort(function (a, b) { return parseDT(b.createdAt) - parseDT(a.createdAt); })[0];
       return {
         room: r, recent: recent, open: open, score: score, level: level,
-        devices: devCount, lastAt: last ? last.createdAt : ''
+        devices: deviceCount.get(r.no) || 0, lastAt: last ? last.createdAt : ''
       };
     }).sort(function (a, b) { return a.score - b.score; });
   }
@@ -3122,10 +3247,15 @@
     var summary = String(cfg.normalSummary || '').trim();
     var action = String(cfg.normalAction || '').trim();
     if (!summary || !action) throw new Error('默认工作内容与处理结果不能为空');
+    var oldDuration = parseInt(st.settings.patrolDurationMin, 10);
+    if (isNaN(oldDuration)) oldDuration = 20;
+    var logDuration = parseInt(cfg.logDurationMin, 10);
+    if (isNaN(logDuration) || logDuration < 0 || logDuration > 1440) throw new Error('巡视日志处理时长需为 0~1440 分钟');
     st.settings.patrolPeriods = periods;
     st.settings.patrolItems = items;
     st.settings.patrolNormalSummary = summary;
     st.settings.patrolNormalAction = action;
+    st.settings.patrolDurationMin = logDuration;
     var changes = [];
     if (JSON.stringify(periods) !== oldPeriodsJson) {
       changes.push('时段设置：' + periods.map(function (p) { return p.name + ' ' + p.time; }).join('、'));
@@ -3142,6 +3272,7 @@
       changes.push('检查项说明已更新');
     }
     if (summary !== oldSummary || action !== oldAction) changes.push('默认工作内容与处理结果已更新');
+    if (logDuration !== oldDuration) changes.push('巡视日志处理时长：' + oldDuration + ' 分钟 → ' + logDuration + ' 分钟');
     syncPatrolConfig();
     save();
     audit('配置', '修改巡视配置', '', changes.length ? changes.join('；') : '内容未发生变化');
@@ -4077,7 +4208,7 @@
     isStorageOK: function () { return storageOK; }, lastError: function () { return lastError; },
     retrySave: retrySave,
     buildingOf: buildingOf, floorOf: floorOf, periodOf: periodOf, periodInfo: periodInfo, periodStart: periodStart, weekInfo: weekInfo,
-    esc: esc, pad: pad, nowLocal: nowLocal, isoLocal: isoLocal, dateKey: dateKey,
+    esc: esc, clip: clip, pad: pad, nowLocal: nowLocal, isoLocal: isoLocal, dateKey: dateKey,
     parseDT: parseDT, fmtDT: fmtDT, fmtFull: fmtFull, fmtDate: fmtDate, addMin: addMin, minutesBetween: minutesBetween,
     createTicket: createTicket, findTicket: findTicket, dispatch: dispatch, accept: accept, arrive: arrive,
     resolve: resolve, close: close, cancel: cancel, updateTicket: updateTicket, removeTicket: removeTicket,

@@ -49,6 +49,10 @@ if os.path.exists(DB_PATH):
     os.remove(DB_PATH)
 if os.environ.get('DHU_OPS_TEST_LICENSE'):
     shutil.copyfile(os.environ['DHU_OPS_TEST_LICENSE'], os.path.join(TMP_DIR, 'license.json'))
+else:
+    # 与其他隔离测试一致：使用本机临时试用授权，避免项目目录旧授权导致只读或账号数上限。
+    sys.path.insert(0, ROOT)
+    __import__('license_key')._make_trial(TMP_DIR)
 
 
 def start_server():
@@ -72,11 +76,12 @@ def start_server():
     raise RuntimeError('Flask 后端启动失败')
 
 
-def api(path, token=None, data=None):
+def api(path, token=None, data=None, method=None):
     req = urllib.request.Request('http://127.0.0.1:%d%s' % (PORT, path),
                                  data=json.dumps(data).encode() if data is not None else None,
                                  headers={'Content-Type': 'application/json',
-                                          **({'Authorization': 'Bearer ' + token} if token else {})})
+                                          **({'Authorization': 'Bearer ' + token} if token else {})},
+                                 method=method)
     return json.load(urllib.request.urlopen(req))
 
 
@@ -145,6 +150,7 @@ def main():
             api('/api/users', token=TOKEN, data={'name': 'tester', 'pwd': 'login12345', 'role': '工程师', 'display_name': '周佳辉'})
         except urllib.error.HTTPError:
             pass
+        api('/api/users/tester/permissions', token=TOKEN, data={'permissions': ['dashboard']}, method='PUT')
         badge_text = page.locator('#login-name-text').inner_text()
         check('登录徽章显示当前用户', page.locator('#login-user').is_visible() and bool(badge_text.strip()), badge_text)
         login_ctx = browser.new_context(viewport={'width': 1440, 'height': 960})
@@ -166,6 +172,22 @@ def main():
         check('登录后徽章显示', lp.locator('#login-user').is_visible())
         lp.screenshot(path=os.path.join(SHOTS, '00-login-ok.png'))
         login_ctx.close()
+
+        # 零权限账号进入系统时显示明确提示，不能兜底渲染工作台。
+        api('/api/users', token=TOKEN, data={'name': 'nobody', 'pwd': 'login12345', 'role': '工程师', 'display_name': '李巍巍'})
+        api('/api/users/nobody/permissions', token=TOKEN, data={'permissions': []}, method='PUT')
+        nobody_token = api('/api/login', data={'name': 'nobody', 'pwd': 'login12345'})['token']
+        nobody_ctx = browser.new_context(viewport={'width': 1440, 'height': 960})
+        nobody_ctx.add_init_script("try{localStorage.setItem('dhu_ops_token', %s);localStorage.setItem('dhu_ops_user','nobody')}catch(e){}" % json.dumps(nobody_token))
+        np = nobody_ctx.new_page()
+        np.goto(BASE, wait_until='load')
+        np.wait_for_timeout(700)
+        check('零权限用户显示无权限页', np.locator('text=暂无访问权限').count() > 0,
+              np.locator('#view').inner_text())
+        np.screenshot(path=os.path.join(SHOTS, '00-no-permission.png'))
+        check('零权限用户不渲染工作台或播种演示数据',
+              np.locator('.kpi').count() == 0 and np.evaluate('Store.getState().tickets.length') == 0)
+        nobody_ctx.close()
 
         # ---------- 0.5 服务端安全边界 ----------
         try:
@@ -249,14 +271,14 @@ def main():
         check('三时段日志表渲染', page.locator('.period').count() == 3, page.locator('.period').count())
         check('纸质表头渲染', page.locator('.sheet-head').is_visible())
         check('当班人员显示', page.locator('.duty-tag').count() >= 1, page.locator('.duty-tag').count())
-        check('补录结果出现在当天表格', page.locator('table.log tbody tr:has-text("重启中控主机后恢复")').count() >= 1, page.locator('table.log tbody tr').count())
+        check('补录结果出现在当天表格', page.locator('table.log td[title*="重启中控主机后恢复"]').count() >= 1, page.locator('table.log tbody tr').count())
         page.screenshot(path=os.path.join(SHOTS, '02-daily-log.png'), full_page=True)
 
         # ---------- 4. 单条日志录入 ----------
         page.evaluate("App.go('log-entry')")
         page.wait_for_timeout(500)
         check('单条录入四步卡片', page.locator('.entry-card').count() == 4, page.locator('.entry-card').count())
-        check('四类日志类型可选', page.locator('.type-card').count() == 4, page.locator('.type-card').count())
+        check('五类日志类型可选（含系统软件更新）', page.locator('.type-card').count() == 5, page.locator('.type-card').count())
         page.select_option('#e-room', '2113')
         page.fill('#e-summary', '记一条主动维护：课前检查投影信号与话筒电量')
         page.fill('#e-action', '检查完毕，设备状态正常，已更换无线麦电池')
@@ -356,7 +378,15 @@ def main():
         page.wait_for_timeout(1000)
         check('报表 KPI 渲染', page.locator('.kpi').count() >= 5, page.locator('.kpi').count())
         schedule_text = page.locator('#report-schedule').inner_text()
-        check('报表排课区块显示统一指标', '可用教室' in schedule_text and '上课节数' in schedule_text and '175' in schedule_text and '100.0%' in schedule_text, schedule_text[:240].replace('\n', ' '))
+        check('报表排课区块显示统一指标', '可用教室' in schedule_text and '上课课时' in schedule_text and '175' in schedule_text and '100.0%' in schedule_text, schedule_text[:240].replace('\n', ' '))
+        stage_text = page.locator('#report-stages').inner_text()
+        check('报表阶段统计卡片渲染', '阶段统计' in stage_text and '占比' in stage_text and '紧急' in stage_text, stage_text[:200])
+        check('阶段统计行可点击筛选', page.locator('#report-stages tbody tr').count() >= 2, page.locator('#report-stages tbody tr').count())
+        page.locator('#report-stages tbody tr').first.click()
+        page.wait_for_timeout(900)
+        check('点击阶段行写入顶部筛选', page.locator('#report-stage-filter').input_value() != '', page.locator('#report-stage-filter').input_value())
+        page.evaluate("Views.reports.setStage('')")
+        page.wait_for_timeout(900)
         check('故障类型图有数据', page.locator('.legend-row').count() >= 3, page.locator('.legend-row').count())
         total_before = page.evaluate('Store.stats(UI.daysAgoStr(29), UI.todayStr()).total')
         check('近30天统计有数据', total_before > 10, total_before)
@@ -377,7 +407,8 @@ def main():
             import openpyxl
             wb = openpyxl.load_workbook(xlsx_path)
             sheets = wb.sheetnames
-            check('Excel 含 7 个工作表', len(sheets) == 7, sheets)
+            check('Excel 含 9 个工作表（含配件与阶段统计）', len(sheets) == 9, sheets)
+            check('Excel 含阶段统计', '阶段统计' in sheets, sheets)
             check('Excel 汇总表有数据', wb['汇总'].max_row >= 10, wb['汇总'].max_row)
             check('Excel 含排课统计及当天明细', '排课统计' in sheets and wb['排课统计'].max_row >= 19 and any(cell.value == datetime.date.today().isoformat() for row in wb['排课统计'].iter_rows() for cell in row), sheets)
             check('Excel 明细表为日志明细', '日志明细' in sheets and wb['日志明细'].max_row > 5, sheets)
@@ -641,9 +672,77 @@ def main():
               new_room)
         page.evaluate('Store.removeRoom("2399")')
         check('删除教室成功', page.evaluate('Store.getState().settings.rooms.length') == rooms_n)
+        # 真实点击「删除本页」，验证管理员 API、确认框与权威状态刷新完整链路。
+        page.click('button:has-text("删除本页")')
+        page.wait_for_timeout(200)
+        page.click('#confirm-ok')
+        page.wait_for_timeout(1000)
+        after_bulk = page.evaluate('Store.getState().settings.rooms.length')
+        check('删除本页按钮真实删除并刷新状态', after_bulk == rooms_n - room_rows,
+              '%s -> %s（本页 %s）' % (rooms_n, after_bulk, room_rows))
         page.evaluate("App.go('settings')")
         page.wait_for_timeout(300)
         check('基础配置已移除教室清单 tab', page.locator('button:has-text("教室清单")').count() == 0)
+        check('基础配置「日志类型」已改名「阶段」',
+              page.locator('.tabs button:has-text("阶段")').count() > 0
+              and page.locator('.tabs button:has-text("日志类型")').count() == 0)
+
+        # 优化不变量：新聚合算法必须与旧逐项过滤/排序算法在随机输入上完全同构。
+        prop_error = page.evaluate("""() => {
+          var S = Store, st = S.getState();
+          var oldTickets = st.tickets, oldRooms = st.settings.rooms, oldAssets = st.assets;
+          var seed = 20261205;
+          function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+          function oldProfiles() {
+            var since = Date.now() - 90 * 86400000, devs = st.assets.devices;
+            return st.settings.rooms.map(function (r) {
+              var recent = st.tickets.filter(function (t) {
+                if (t.room !== r.no) return false;
+                var d = S.parseDT(t.createdAt);
+                return d && d.getTime() >= since;
+              });
+              var open = recent.filter(function (t) { return ['new', 'assigned', 'processing', 'waiting'].indexOf(t.status) >= 0; });
+              var score = Math.max(20, 100 - recent.length * 6 - open.length * 10);
+              var last = st.tickets.filter(function (t) { return t.room === r.no; })
+                .sort(function (a, b) { return S.parseDT(b.createdAt) - S.parseDT(a.createdAt); })[0];
+              return { room: r, recent: recent, open: open, score: score,
+                level: score >= 85 ? 'good' : (score >= 70 ? 'watch' : 'risk'),
+                devices: devs.filter(function (d) { return d.room === r.no; }).length,
+                lastAt: last ? last.createdAt : '' };
+            }).sort(function (a, b) { return a.score - b.score; });
+          }
+          function oldSeries(days) {
+            var out = [], today = S.nowLocal();
+            for (var i = days - 1; i >= 0; i--) {
+              var d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i), key = S.dateKey(d);
+              out.push({ date: key, label: S.pad(d.getMonth() + 1) + '/' + S.pad(d.getDate()),
+                count: st.tickets.filter(function (t) { return S.fmtDate(t.createdAt) === key; }).length });
+            }
+            return out;
+          }
+          try {
+            var statuses = ['new', 'assigned', 'processing', 'waiting', 'closed', 'follow'];
+            var ages = [0, 1, 30, 89, 91, 120];
+            for (var round = 0; round < 30; round++) {
+              var rooms = [], tickets = [], devs = [];
+              for (var i = 0; i < 8; i++) rooms.push({ no: 'R' + i, active: true });
+              for (var j = 0; j < 60; j++) {
+                var age = ages[Math.floor(rnd() * ages.length)];
+                tickets.push({ no: 'P-' + round + '-' + j, room: rooms[Math.floor(rnd() * rooms.length)].no,
+                  status: statuses[Math.floor(rnd() * statuses.length)],
+                  createdAt: j % 11 === 0 ? '' : S.isoLocal(new Date(Date.now() - age * 86400000)) });
+              }
+              for (var k = 0; k < 25; k++) devs.push({ id: 'D' + k, room: rooms[Math.floor(rnd() * rooms.length)].no });
+              st.settings.rooms = rooms; st.tickets = tickets; st.assets = { devices: devs };
+              if (JSON.stringify(S.roomProfiles()) !== JSON.stringify(oldProfiles())) return 'roomProfiles 第 ' + round + ' 组不一致';
+              if (JSON.stringify(S.dailySeries(14)) !== JSON.stringify(oldSeries(14))) return 'dailySeries 第 ' + round + ' 组不一致';
+            }
+          } finally {
+            st.tickets = oldTickets; st.settings.rooms = oldRooms; st.assets = oldAssets;
+          }
+          return '';
+        }""")
+        check('聚合优化属性回归（30 组固定随机数据）', not prop_error, prop_error)
 
         # ---------- 12. 刷新持久化 ----------
         page.evaluate("App.go('tickets')")
@@ -676,7 +775,7 @@ def main():
         mob.screenshot(path=os.path.join(SHOTS, '06-mobile-patrol.png'))
         mob.goto(BASE + '#/log-entry', wait_until='load')
         mob.wait_for_timeout(500)
-        check('移动端单条录入类型卡', mob.locator('.type-card').count() == 4, mob.locator('.type-card').count())
+        check('移动端单条录入类型卡', mob.locator('.type-card').count() == 5, mob.locator('.type-card').count())
         mob.screenshot(path=os.path.join(SHOTS, '07-mobile-log-entry.png'))
 
         browser.close()

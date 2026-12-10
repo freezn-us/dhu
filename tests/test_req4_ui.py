@@ -238,7 +238,9 @@ try:
 
         # TC-39：陈旧缓存 → 服务端状态变更后失败自动重拉，按钮不残留
         obj = api('/api/state', token=token)
+        base_rev = obj.get('rev', 0)
         obj.pop('rev', None)
+        obj['baseRev'] = base_rev   # 已有数据必须带版本号
         for t in obj['tickets']:
             if t['no'] == 'R4-002':
                 t['status'] = 'follow'; t['result'] = 'follow'
