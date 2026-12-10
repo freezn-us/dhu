@@ -4160,6 +4160,24 @@
       });
   }
 
+  // ---------- 月报（规范化层）----------
+  function monthlyOverview(month) {
+    return apiGet('report/monthly?month=' + encodeURIComponent(month || ''));
+  }
+  function monthlySources(month) {
+    return apiGet('report/monthly/sources?month=' + encodeURIComponent(month || ''));
+  }
+  function monthlyManual(month) {
+    return apiGet('report/monthly/manual?month=' + encodeURIComponent(month || ''));
+  }
+  function monthlyCreateMaterial(data) { return apiPost('report/monthly/manual/materials', data); }
+  function monthlyCreateAsset(data) { return apiPost('report/monthly/manual/assets', data); }
+  function monthlyCreateEvent(data) { return apiPost('report/monthly/manual/events', data); }
+  function monthlySaveCalendar(data) { return apiPost('report/monthly/manual/calendar', data); }
+  function monthlyReview(target, id, action, note) {
+    return apiPost('report/monthly/review', { target: target, id: id, action: action, note: note || '' });
+  }
+
   // ---------- 演示数据 / 清空 ----------
   function resetDemo() {
     state = emptyState();
@@ -4247,6 +4265,10 @@
     listDbBackups: listDbBackups, createDbBackup: createDbBackup, restoreDbBackup: restoreDbBackup,
     schedulePreview: schedulePreview, scheduleImport: scheduleImport, scheduleDays: scheduleDays,
     scheduleDay: scheduleDay, scheduleDeleteDay: scheduleDeleteDay, scheduleSource: scheduleSource,
+    monthlyOverview: monthlyOverview, monthlySources: monthlySources, monthlyManual: monthlyManual,
+    monthlyCreateMaterial: monthlyCreateMaterial, monthlyCreateAsset: monthlyCreateAsset,
+    monthlyCreateEvent: monthlyCreateEvent, monthlySaveCalendar: monthlySaveCalendar,
+    monthlyReview: monthlyReview,
     addFaultType: addFaultType, removeFaultType: removeFaultType, renameFaultType: renameFaultType,
     addSymptom: addSymptom, updateSymptom: updateSymptom, removeSymptom: removeSymptom,
     buildFaultDictWorkbook: buildFaultDictWorkbook, previewFaultImport: previewFaultImport, commitFaultImport: commitFaultImport,
