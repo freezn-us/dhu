@@ -112,8 +112,11 @@ def seed_legacy_data():
         # 巡检日志，已被任务 PT1 覆盖：应判重复
         ('T3', '2026-11-03T08:00', '', '', '', '一教', '', '', '服务类', '常规',
          'closed', '', '', '', 'patrol', '周杨', '', '', '', '', '', 20, 1, 5, '', '', '', ''),
-        # 巡检日志，无任务关联：待审核
+        # 巡检日志，无任务关联：按业务确认计入正式班次
         ('T4', '2026-11-04T08:00', '', '', '', '二教', '', '', '服务类', '常规',
+         'closed', '', '', '', 'patrol', '刘丽', '', '', '', '', '', 20, 1, 5, '', '', '', ''),
+        # 巡检日志，关联的巡视任务未完成：冲突待审核
+        ('T7', '2026-11-04T20:00', '', '', '', '二教', '', '', '服务类', '常规',
          'closed', '', '', '', 'patrol', '刘丽', '', '', '', '', '', 20, 1, 5, '', '', '', ''),
         # 系统更新分类：待审核
         ('T5', '2026-11-05T09:00', '', '', '2201', '二教', '', '', '网络/软件', '常规',
@@ -137,6 +140,8 @@ def seed_legacy_data():
          '2026-11-03T19:53'),
         ('PT3', '2026-11-04', 'am', '上午巡检', '全校', '二教', '刘丽', 'missed',
          '', '', '', '', '', '', 0, 5, '{}', 0, '2026-11-04T12:00'),
+        ('PT4', '2026-11-04', 'ev', '晚间巡检', '全校', '二教', '刘丽', 'missed',
+         '', '', '', '', 'T7', '', 0, 5, '{}', 0, '2026-11-04T20:30'),
     ]
     for p in patrols:
         con.execute('INSERT OR REPLACE INTO patrols_mart (%s) VALUES (%s)'
@@ -148,6 +153,8 @@ def seed_legacy_data():
         ('T1#1', 'T1', '电池', 2, '个', 0, '2026-11-03', '1101', '一教', '周杨', '中控/开机故障', '', ''),
         ('T1#2', 'T1', '功放', 1, '', 0, '2026-11-03', '1101', '一教', '周杨', '中控/开机故障', '', ''),
         ('T1#3', 'T1', '屏蔽仪', 1, '', 0, '2026-11-03', '1101', '一教', '周杨', '中控/开机故障', '', ''),
+        ('T1#4', 'T1', '监控摄像机', 1, '', 0, '2026-11-03', '1101', '一教', '周杨', '中控/开机故障', '', ''),
+        ('T5#1', 'T5', '投影仪', 1, '台', 0, '2026-11-05', '2201', '二教', '刘丽', '网络/软件', '', ''),
     ]
     for p in parts:
         con.execute('INSERT OR REPLACE INTO part_usage_mart (%s) VALUES (%s)'
@@ -186,7 +193,7 @@ def main():
         check('登录成功', code == 200 and ADMIN, r)
 
         code, r = api('/api/report/monthly?month=2026-11', token=ADMIN)
-        check('月报概览接口可用', code == 200 and r.get('caliberVersion') == 'monthly-v1', r)
+        check('月报概览接口可用', code == 200 and r.get('caliberVersion') == 'monthly-v2', r)
         check('空库时工作记录为 0 且未伪造快照',
               code == 200 and r.get('readiness', {}).get('workRecords', {}).get('total') == 0)
 
@@ -227,9 +234,15 @@ def main():
           rows['T2']['record_status'] == 'pending_review' and rows['T2']['fault_group'] is None)
     check('已被巡视任务覆盖的巡检日志判为重复且不计入实际工作',
           rows['T3']['record_status'] == 'duplicate' and rows['T3']['actual_work'] == 0)
-    check('无任务关联的巡检日志进入待审核',
-          rows['T4']['record_status'] == 'pending_review'
-          and rows['T4']['work_type'] == 'inspection_shift')
+    check('无任务关联的历史巡检日志计入正式班次',
+          rows['T4']['record_status'] == 'valid' and rows['T4']['actual_work'] == 1
+          and rows['T4']['work_type'] == 'inspection_shift', dict(rows['T4']))
+    check('关联任务未完成的巡检日志判为冲突待审核',
+          rows['T7']['record_status'] == 'pending_review' and rows['T7']['actual_work'] == 1,
+          dict(rows['T7']))
+    check('按业务确认计入的日志在证据中留痕',
+          json.loads(rows['T4']['evidence_json']).get('countedByConfirmation') is True,
+          rows['T4']['evidence_json'])
     check('系统更新分类只作候选，不直接认定',
           rows['T5']['work_type'] == 'system_update' and rows['T5']['record_status'] == 'pending_review')
     check('未映射站点进入 unallocated 而不是被丢弃',
@@ -250,9 +263,21 @@ def main():
     check('关键设备名称进入更换候选而不是耗材',
           q("SELECT COUNT(*) FROM asset_replacements WHERE asset_name='功放'")[0][0] == 1 and
           q("SELECT COUNT(*) FROM material_usages WHERE material_name='功放'")[0][0] == 0)
-    check('安装项目设备不进入耗材也不进入关键设备',
+    check('关键设备候选带出字典类别',
+          q("SELECT asset_category FROM asset_replacements WHERE asset_name='功放'")[0][0] == '功放')
+    check('扩充关键字已全部启用并参与判定',
+          q("SELECT COUNT(*) FROM keyword_defs WHERE kind='key_asset' AND active=0")[0][0] == 0 and
+          q("SELECT COUNT(*) FROM keyword_defs WHERE kind='key_asset' AND active=1")[0][0] == 15 and
+          q("SELECT COUNT(*) FROM asset_replacements WHERE asset_name='投影仪'")[0][0] == 1 and
+          q("SELECT COUNT(*) FROM material_usages WHERE material_name='投影仪'")[0][0] == 0)
+    check('与安装项目重叠的关键设备按关键设备判定并留痕',
+          q("SELECT COUNT(*) FROM asset_replacements WHERE asset_name='屏蔽仪'")[0][0] == 1 and
           q("SELECT COUNT(*) FROM material_usages WHERE material_name='屏蔽仪'")[0][0] == 0 and
-          q("SELECT COUNT(*) FROM asset_replacements WHERE asset_name='屏蔽仪'")[0][0] == 0)
+          json.loads(q("SELECT evidence_json FROM asset_replacements "
+                       "WHERE asset_name='屏蔽仪'")[0][0]).get('overlapInstallItem') == ['屏蔽仪'])
+    check('纯安装项目设备仍不进入耗材也不进入关键设备',
+          q("SELECT COUNT(*) FROM material_usages WHERE material_name='监控摄像机'")[0][0] == 0 and
+          q("SELECT COUNT(*) FROM asset_replacements WHERE asset_name='监控摄像机'")[0][0] == 0)
     check('普通耗材进入待确认使用记录',
           q("SELECT COUNT(*) FROM material_usages WHERE material_name='电池' AND status='pending'")[0][0] == 1)
 
@@ -266,9 +291,16 @@ def main():
     check('版式行判为 layout 且不产生课时占用',
           rooms[('2026-11-03', '待定')]['room_class'] == 'layout' and
           q("SELECT COUNT(*) FROM schedule_slot_occupancy WHERE room_name='待定'")[0][0] == 0)
-    check('仅写「机房」的行标记为待确认并产生解析问题',
-          rooms[('2026-11-03', '机房')]['room_class'] == 'unknown' and
-          q("SELECT COUNT(*) FROM schedule_parse_issues WHERE detail LIKE '%机房%'")[0][0] >= 1)
+    check('仅写「机房」的行按分组标题判为 layout',
+          rooms[('2026-11-03', '机房')]['room_class'] == 'layout' and
+          q("SELECT COUNT(*) FROM schedule_slot_occupancy WHERE room_name='机房'")[0][0] == 0 and
+          q("SELECT COUNT(*) FROM schedule_parse_issues WHERE detail LIKE '%机房%'")[0][0] >= 1,
+          dict(rooms[('2026-11-03', '机房')]))
+    sm = q("SELECT site_type, source, confirmed_by FROM site_mappings "
+           "WHERE match_pattern='1号学院楼同传室'")
+    check('人工确认的教室归属写入映射并标记来源',
+          len(sm) == 1 and sm[0]['site_type'] == 'unallocated' and sm[0]['source'] == 'manual'
+          and sm[0]['confirmed_by'] == '业务确认', [dict(r) for r in sm])
     check('同一节多种标记保留冲突并标记待处理',
           q("SELECT COUNT(*) FROM schedule_slot_occupancy WHERE conflict_flag=1 "
             "AND resolution_status='pending'")[0][0] >= 1)
@@ -280,9 +312,17 @@ def main():
           q('SELECT COUNT(*) FROM import_rows')[0][0] > 0)
 
     rd = monthly_report.readiness(con, '2026-11')
-    check('完整性概览按月输出覆盖与状态',
-          rd['schedule']['coverage'].get('imported') == 2 and
-          rd['schedule']['coverage'].get('missing') == 1, rd['schedule'])
+    check('完整性概览按自然月计算预期与缺失',
+          rd['schedule']['expectedDays'] == 30 and rd['schedule']['importedDays'] == 2
+          and rd['schedule']['missingDays'] == 28
+          and rd['schedule']['coverage'].get('missing') == 28, rd['schedule'])
+    check('缺失日期清单与自然月一致',
+          rd['schedule']['missingDates'][:2] == ['2026-11-01', '2026-11-02']
+          and len(rd['schedule']['missingDates']) == 28, rd['schedule']['missingDates'][:5])
+    rd12 = monthly_report.readiness(con, '2026-12')
+    check('未导入的月份也按自然月给出缺失而不是 0',
+          rd12['schedule']['expectedDays'] == 31 and rd12['schedule']['importedDays'] == 0
+          and rd12['schedule']['missingDays'] == 31, rd12['schedule'])
     con.close()
 
     proc = start_server()

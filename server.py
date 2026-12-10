@@ -1642,6 +1642,17 @@ def api_schedule_import(user):
             except Exception as e:
                 raise RuntimeError('保存原始 PDF 失败：%s' % e)
             imported.append({'date': date, 'weekday': data['weekday'], 'summary': data['summary']})
+        lineage = None
+        lineage_error = None
+        try:
+            import monthly_report
+            lineage = monthly_report.ingest_schedule_import(
+                conn, [i['date'] for i in imported], actor=user,
+                parser_version=getattr(schedule_parser, 'PARSER_VERSION', None))
+        except Exception as e:
+            # 原始排课数据已落库，规范化失败只告警，可用 --migrate-monthly 重跑补齐
+            lineage_error = str(e)
+            log.warning('排课规范化落库失败：%s', e)
         conn.commit()
     except Exception as e:
         conn.rollback()
@@ -1657,7 +1668,8 @@ def api_schedule_import(user):
                                                           i['summary']['borrow_count'],
                                                           i['summary'].get('exam_count', 0))
                     for i in imported)))
-    return jsonify({'ok': True, 'imported': imported, 'replaced': sorted(conflicts)})
+    return jsonify({'ok': True, 'imported': imported, 'replaced': sorted(conflicts),
+                    'lineage': lineage, 'lineageError': lineage_error})
 
 
 @app.route('/api/schedule/days', methods=['GET'])
@@ -4109,6 +4121,8 @@ if __name__ == '__main__':
         finally:
             conn.close()
         print('[monthly] 迁移完成：%s' % json.dumps(stats, ensure_ascii=False))
+        # 打包为 --noconsole 后 stdout 会被丢弃，运维需从日志确认迁移结果
+        log.warning('[monthly] 迁移完成：%s', json.dumps(stats, ensure_ascii=False))
         sys.exit(0)
     # 离线兜底：忘记管理员密码时在服务器上执行 `server.exe --reset-admin`，
     # 生成新的随机初始密码并写回数据目录的一次性文件，不依赖任何在线服务。

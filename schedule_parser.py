@@ -24,6 +24,10 @@ class ScheduleParseError(Exception):
     pass
 
 
+# 解析口径版本：写入排课血缘，月报据此区分不同解析规则产出的数据
+PARSER_VERSION = 'schedule-parser-v1'
+
+
 DATE_RE = re.compile(r'(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日')
 START_RE = re.compile(r'^(\d{1,2}):(\d{2})-$')
 END_RE = re.compile(r'^(\d{1,2}):(\d{2})$')
