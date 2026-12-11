@@ -384,9 +384,10 @@ def main():
         check('V30 证据包导出含明细附表与来源记录',
               '月报证据包' in ev and '明细附表' in ev and '逐日课时表' in ev
               and ('material_usages' in ev or 'schedule_' in ev), ev[:160])
-        check('V30b 正文导出不含明细表',
-              all(t not in md for t in ('逐日课时表', '安装项目分布明细', '数据来源与导入批次')),
-              [t for t in ('逐日课时表', '安装项目分布明细', '数据来源与导入批次') if t in md])
+        check('V30b 正文导出含逐日课时但无逐条/地点/批次明细',
+              '全月逐日课时' in md
+              and all(t not in md for t in ('安装项目分布明细', '数据来源与导入批次')),
+              [t for t in ('全月逐日课时', '安装项目分布明细', '数据来源与导入批次') if t in md])
         leaked = [k for k in ('license', 'License', '授权指纹', '模型名称', 'system prompt',
                               'INTERNAL_PROMPT')
                   if k in md or k in html or k in csvt or k in ev
@@ -437,9 +438,10 @@ def main():
               '待审核' in row_text and '11 月耗材台账' in row_text and 'pending' not in row_text
               and pg_edit.locator('button:has-text("批准")').count() == 0,
               row_text.replace('\n', ' | '))
-        md_pending = req_raw('/api/report/monthly/report/%s/export?format=md' % run_id, admin)[1]
-        check('V37b 正文表格的调整状态同样使用中文',
-              '待审核' in md_pending and 'pending' not in md_pending, md_pending[:200])
+        ev_pending = req_raw('/api/report/monthly/report/%s/export?format=evidence' % run_id,
+                             admin)[1]
+        check('V37b 证据包调整状态同样使用中文',
+              '待审核' in ev_pending and 'pending' not in ev_pending, ev_pending[:200])
 
         pg_appr.locator('button:has-text("刷新")').first.click()
         pg_appr.wait_for_timeout(1200)

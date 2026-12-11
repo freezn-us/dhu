@@ -161,10 +161,13 @@ def build_narratives(rows, month):
         if clm4.get('forbidden') else '',
         [ref('CLM-004', scope='global'), ref('DQ-004', scope='global')])
 
+    top_site = _top_site(rows)
+    top_text = ('课时结构上占比最高的区域为 %s。' % top_site
+                if top_site != '无有效课时数据'
+                else '本月无有效课时数据，暂不比较区域占比。')
     add('ch2.metrics', 'report-composer-agent',
-        '本月实际工作 %s 天（预期 %s）；巡检 %s 班次、维修及服务 %s 起、系统更新 %s 项，'
-        '考试保障 %s 场次（%s 个事件），关键设备更换 %s 件，耗材合计%s。'
-        '课时结构上占比最高的区域为 %s。'
+        ('本月实际工作 %s 天（预期 %s）；巡检 %s 班次、维修及服务 %s 起、系统更新 %s 项，'
+         '考试保障 %s 场次（%s 个事件），关键设备更换 %s 件，耗材合计%s。%s')
         % (num(ops1.get('days')),
            ('%s 天（缺失 %s 天）' % (ops2.get('expected_days'), ops2.get('missing_days'))
             if ops2.get('calendar_configured') else '未配置预期工作日历'),
@@ -173,7 +176,7 @@ def build_narratives(rows, month):
            ('可合并为 %s—%s %s' % (num(mat3.get('total_min')), num(mat3.get('total_max')),
                                    mat3.get('report_unit')) if mat3.get('combinable')
             else '不可合并（报表单位不统一，按单位分别列出）'),
-           _top_site(rows)),
+           top_text),
         [ref('OPS-001', site_type='all'), ref('OPS-002', site_type='all'),
          ref('OPS-003', site_type='all'), ref('OPS-005', site_type='all'),
          ref('SPC-001', scope='sessions'), ref('MAT-003-MERGED', scope='global'),
@@ -311,7 +314,7 @@ CH_TITLES = (
     ('ch4', '四、维修与故障处理'),
     ('ch5', '五、系统软件与耗材设备保障'),
     ('ch6', '六、专项工作说明'),
-    ('ch7', '七、数据质量说明'),
+    ('ch7', '七、统计说明'),
 )
 
 
@@ -378,7 +381,8 @@ def build_document(conn, run_id):
             'metricCount': len(rows), 'approvals': approvals,
             'narrativeStatus': 'draft' if any(n['status'] == 'draft' for n in narratives)
             else 'reviewed',
-            'chapters': chapters, 'adjustments': adjustments}
+            'chapters': chapters, 'adjustments': adjustments,
+            'publication': _publication(rows, month, run, nav)}
 
 
 def build_detail(conn, run_id):
@@ -398,9 +402,17 @@ def build_detail(conn, run_id):
     tables = [
         _t_region_detail(rows),
         _t_daily(rows),
+        _t_kind(rows),
+        _t_weekly_table(rows),
         _t_candidates(rows),
         _t_material_detail(rows),
+        _t_material_units(rows),
+        _t_assets(rows),
         _t_install_detail(rows),
+        _t_install_summary(rows),
+        _t_exam_sessions(rows),
+        _t_quality(rows),
+        _t_impact(rows),
         _t_sources(sources),
         _t_issues(issues, dq3),
         _t_reconcile(rows, dq5),
@@ -564,6 +576,15 @@ def _ch3(rows, month, nav, cite):
              [ref('TCH-003', site_type='all')]),
     ]
 
+    tables = [
+        _t_daily_body(rows),
+        _t_kind(rows),
+        _t_weekly_table(rows),
+    ]
+    return _chapter('ch3', items, tables, _narrs(nav, cite, 'ch3'))
+
+
+def _t_kind(rows):
     kind_total = 0
     for label in list(KIND_LABEL.values()) + ['未标注']:
         kind_total += (val(rows, 'TCH-002', kind=label, site_type='all') or {}).get('count') or 0
@@ -571,18 +592,38 @@ def _ch3(rows, month, nav, cite):
     for label in list(KIND_LABEL.values()) + ['未标注']:
         v = (val(rows, 'TCH-002', kind=label, site_type='all') or {}).get('count')
         kind_body.append([label, num(v), pct(v, kind_total)])
+    return table('课时类型构成', ['类型', '课时', '占比'], kind_body,
+                 [ref('TCH-002', site_type='all')],
+                 '占比分母为类型合计 %s 课时；「未标注」为排课数据未写明占用类型。' % num(kind_total))
 
+
+def _t_weekly_table(rows):
     week_body, _week_total = _weekly(rows)
-    tables = [
-        table('课时类型构成', ['类型', '课时', '占比'], kind_body,
-              [ref('TCH-002', site_type='all')],
-              '占比分母为类型合计 %s 课时；「未标注」为排课数据未写明占用类型。' % num(kind_total)),
-        table('按周课时分布', ['周次', '日期范围', '课时', '占比', '有数据天数', '缺失天数'],
-              week_body, [ref('TCH-005')],
-              '按自然周（周一至周日）聚合，仅统计本月日期；缺失日期按缺失计，不按 0 课时补齐，'
-              '逐日明细见证据包。'),
-    ]
-    return _chapter('ch3', items, tables, _narrs(nav, cite, 'ch3'))
+    return table('按周课时分布', ['周次', '日期范围', '课时', '占比', '有数据天数', '缺失天数'],
+                 week_body, [ref('TCH-005')],
+                 '按自然周（周一至周日）聚合，仅统计本月日期；缺失日期按缺失计，不按 0 课时补齐，'
+                 '逐日明细见证据包。')
+
+
+def _t_daily_body(rows):
+    dates = sorted(set(r['dimension'].get('date') for r in _rows_of(rows, 'TCH-005')
+                       if r['dimension'].get('date')))
+    show_other = any((r['effective'] or {}).get('unallocated') for r in _rows_of(rows, 'TCH-005'))
+    columns = ['日期', '多媒体教室', '机房'] + (['其他区域'] if show_other else []) + ['合计']
+    body = []
+    for d in dates:
+        row = pick(rows, 'TCH-005', date=d)
+        v = (row or {}).get('effective') or {}
+        if (row or {}).get('data_status') in ('missing', 'not_applicable'):
+            cells = ['—'] * (len(columns) - 1)
+        else:
+            cells = [num(v.get('media')), num(v.get('lab'))]
+            if show_other:
+                cells.append(num(v.get('unallocated')))
+            cells.append(num(v.get('total')))
+        body.append(['%d月%d日' % (int(d[5:7]), int(d[8:10]))] + cells)
+    return table('全月逐日课时', columns, body, [ref('TCH-005')],
+                 '「—」表示排课数据未导入（缺失），不计为 0 课时；确认无课的日期按 0 计。')
 
 
 def _weekly(rows):
@@ -682,6 +723,22 @@ def _ch5(rows, month, nav, cite):
         num(_site_val(rows, 'OPS-006', 'count', 'lab')),
         num(_site_val(rows, 'OPS-006', 'count', 'unallocated'))),
         [ref('OPS-006', site_type='all')])]
+    tables = [_t_materials(rows), _t_material_units(rows), _t_assets(rows)]
+    mat3 = val(rows, 'MAT-003-MERGED', scope='global') or {}
+    if mat3.get('combinable'):
+        items.append(item('耗材合计范围', '%s — %s %s' % (num(mat3.get('total_min')),
+                       num(mat3.get('total_max')), mat3.get('report_unit')),
+                          [ref('MAT-003-MERGED', scope='global')]))
+    mat4 = val(rows, 'MAT-004', scope='global', unit='ALL') or {}
+    items.append(item('关键设备更换', '已确认 %s 件；待确认候选 %s 件；与安装项目关键字重叠 %s 件' % (
+        num(mat4.get('events')), num(mat4.get('pending')), num(mat4.get('overlapInstallItem'))),
+        [ref('MAT-004', scope='global', unit='ALL')]))
+    items.append(item('明确排除', '采购数量、库存备件、安装支持设备、第三方测试设备不计入耗材与关键设备使用量。',
+                      [ref('MAT-004', scope='global', unit='ALL'), ref('SPC-002')]))
+    return _chapter('ch5', items, tables, _narrs(nav, cite, 'ch5'))
+
+
+def _t_materials(rows):
     mbody = []
     for r in sorted((x for x in _rows_of(rows, 'MAT-001') if x['effective']),
                     key=lambda x: -(x['effective'] or {}).get('quantity', 0)):
@@ -694,14 +751,13 @@ def _ch5(rows, month, nav, cite):
         mbody.append([r['dimension'].get('material_name'), '—',
                       '%s — %s' % (num(e.get('quantity_min')), num(e.get('quantity_max'))),
                       r['dimension'].get('unit')])
-    tables = [table('耗材按名称汇总', ['名称', '精确数量', '估算范围', '单位'], mbody,
-                    [ref('MAT-001'), ref('MAT-002')],
-                    '精确值与估算区间分列，不把估算写成精确；记录条数与估算依据见证据包明细。')]
+    return table('耗材按名称汇总', ['名称', '精确数量', '估算范围', '单位'], mbody,
+                 [ref('MAT-001'), ref('MAT-002')],
+                 '精确值与估算区间分列，不把估算写成精确；记录条数与估算依据见证据包明细。')
+
+
+def _t_material_units(rows):
     mat3 = val(rows, 'MAT-003-MERGED', scope='global') or {}
-    if mat3.get('combinable'):
-        items.append(item('耗材合计范围', '%s — %s %s' % (num(mat3.get('total_min')),
-                       num(mat3.get('total_max')), mat3.get('report_unit')),
-                          [ref('MAT-003-MERGED', scope='global')]))
     ubody = []
     for r in [x for x in _rows_of(rows, 'MAT-003') if x['effective']]:
         e = r['effective'] or {}
@@ -710,26 +766,22 @@ def _ch5(rows, month, nav, cite):
                       '%s — %s' % (num(e.get('total_min')), num(e.get('total_max'))),
                       '未配置换算 %s 条' % num(e.get('unconfigured_conversion'))
                       if e.get('unconfigured_conversion') else '换算已配置'])
-    tables.append(table('耗材按报表单位分组', ['报表单位', '精确合计', '估算区间', '合计范围', '换算状态'],
-                        ubody, [ref('MAT-003')],
-                        mat3.get('reason') or '单位统一，可给出合计范围。'))
+    return table('耗材按报表单位分组', ['报表单位', '精确合计', '估算区间', '合计范围', '换算状态'],
+                 ubody, [ref('MAT-003')],
+                 mat3.get('reason') or '单位统一，可给出合计范围。')
+
+
+def _t_assets(rows):
     abody = []
     for r in _rows_of(rows, 'MAT-005'):
         e = r['effective'] or {}
         abody.append([r['dimension'].get('asset_category'), num(e.get('events')),
                       '；'.join('%s %s' % (num(q), u) for u, q in
                                 sorted((e.get('quantity_by_unit') or {}).items()))])
-    mat4 = val(rows, 'MAT-004', scope='global', unit='ALL') or {}
-    items.append(item('关键设备更换', '已确认 %s 件；待确认候选 %s 件；与安装项目关键字重叠 %s 件' % (
-        num(mat4.get('events')), num(mat4.get('pending')), num(mat4.get('overlapInstallItem'))),
-        [ref('MAT-004', scope='global', unit='ALL')]))
-    tables.append(table('关键设备更换分类', ['设备类别', '更换事件', '数量（按单位）'], abody,
-                        [ref('MAT-005')],
-                        '关键设备清单由「关键字字典」维护（15 项）；台账快照不能证明本月发生更换，'
-                        '只有已确认的更换记录计入。'))
-    items.append(item('明确排除', '采购数量、库存备件、安装支持设备、第三方测试设备不计入耗材与关键设备使用量。',
-                      [ref('MAT-004', scope='global', unit='ALL'), ref('SPC-002')]))
-    return _chapter('ch5', items, tables, _narrs(nav, cite, 'ch5'))
+    return table('关键设备更换分类', ['设备类别', '更换事件', '数量（按单位）'], abody,
+                 [ref('MAT-005')],
+                 '关键设备清单由「关键字字典」维护（15 项）；台账快照不能证明本月发生更换，'
+                 '只有已确认的更换记录计入。')
 
 
 def _ch6(rows, month, nav, cite):
@@ -740,28 +792,7 @@ def _ch6(rows, month, nav, cite):
     spc6 = val(rows, 'SPC-006', scope='events') or {}
     spc7 = val(rows, 'SPC-007', scope='events') or {}
 
-    agg = {}
-    for r in _rows_of(rows, 'SPC-003'):
-        e = r['effective'] or {}
-        if not e:
-            continue
-        key = (r['dimension'].get('item_name'), e.get('unit') or '')
-        a = agg.setdefault(key, {'qty': 0.0, 'locations': 0})
-        a['qty'] += float(e.get('quantity') or 0)
-        a['locations'] += 1
-    ibody = [[name, num(qty), unit or '—', num(a['locations'])]
-             for (name, unit), a in sorted(agg.items(), key=lambda kv: -kv[1]['qty'])]
-    tables = [table('安装项目汇总', ['设备/项目', '数量', '单位', '涉及地点数'], ibody,
-                    [ref('SPC-003')],
-                    '按项目与单位汇总；地点级明细见证据包。数量为实际安装并审验通过的数量。')]
-
-    by_building = spc1.get('byBuilding') or {}
-    sessions_total = spc1.get('sessions') or 0
-    bbody = [[b, num(c), pct(c, sessions_total)]
-             for b, c in sorted(by_building.items(), key=lambda kv: -kv[1])]
-    tables.append(table('考试保障场次分布', ['楼栋', '场次', '占比'], bbody,
-                        [ref('SPC-001', scope='sessions')],
-                        '场次与事件数并列统计，不与设备数量相加。'))
+    tables = [_t_install_summary(rows), _t_exam_sessions(rows)]
 
     items = [
         item('安装配合数量', '；'.join('%s %s' % (num((r['effective'] or {}).get('quantity')),
@@ -784,6 +815,34 @@ def _ch6(rows, month, nav, cite):
              [ref('DQ-005', rule='R_SPC_UNITS_SEPARATE')]),
     ]
     return _chapter('ch6', items, tables, _narrs(nav, cite, 'ch6'))
+
+
+def _t_install_summary(rows):
+    agg = {}
+    for r in _rows_of(rows, 'SPC-003'):
+        e = r['effective'] or {}
+        if not e:
+            continue
+        key = (r['dimension'].get('item_name'), e.get('unit') or '')
+        a = agg.setdefault(key, {'qty': 0.0, 'locations': 0})
+        a['qty'] += float(e.get('quantity') or 0)
+        a['locations'] += 1
+    ibody = [[name, num(qty), unit or '—', num(a['locations'])]
+             for (name, unit), a in sorted(agg.items(), key=lambda kv: -kv[1]['qty'])]
+    return table('安装项目汇总', ['设备/项目', '数量', '单位', '涉及地点数'], ibody,
+                 [ref('SPC-003')],
+                 '按项目与单位汇总；地点级明细见证据包。数量为实际安装并审验通过的数量。')
+
+
+def _t_exam_sessions(rows):
+    spc1 = val(rows, 'SPC-001', scope='sessions') or {}
+    by_building = spc1.get('byBuilding') or {}
+    sessions_total = spc1.get('sessions') or 0
+    bbody = [[b, num(c), pct(c, sessions_total)]
+             for b, c in sorted(by_building.items(), key=lambda kv: -kv[1])]
+    return table('考试保障场次分布', ['楼栋', '场次', '占比'], bbody,
+                 [ref('SPC-001', scope='sessions')],
+                 '场次与事件数并列统计，不与设备数量相加。')
 
 
 def _ch7(rows, month, nav, cite, run):
@@ -827,6 +886,22 @@ def _ch7(rows, month, nav, cite, run):
             '草稿待审' if not dq7.get('reviewed') else '已审核'), [ref('DQ-007', scope='global')]),
     ]
 
+    tables = [_t_quality(rows), _t_impact(rows)]
+    return _chapter('ch7', items, tables, _narrs(nav, cite, 'ch7'))
+
+
+def _t_quality(rows):
+    dq1 = val(rows, 'DQ-001', scope='global') or {}
+    dq2 = val(rows, 'DQ-002', scope='global') or {}
+    dq3 = val(rows, 'DQ-003', scope='global') or {}
+    dq4 = val(rows, 'DQ-004', scope='global') or {}
+    dq5 = val(rows, 'DQ-005', scope='summary') or {}
+    dq6 = val(rows, 'DQ-006', scope='global') or {}
+    dq7 = val(rows, 'DQ-007', scope='global') or {}
+    tch4 = val(rows, 'TCH-004', scope='global') or {}
+    excl = val(rows, 'TCH-001-EXCLUDED', scope='global') or {}
+    ops1 = val(rows, 'OPS-001', site_type='all') or {}
+    ops2 = val(rows, 'OPS-002', site_type='all') or {}
     unmapped = '、'.join('%s %s' % (k, v) for k, v in sorted((dq3 or {}).items()) if v) or '无'
     qbody = [
         ['来源覆盖', '%s / %s' % (num(dq1.get('available')), num(dq1.get('required'))),
@@ -854,14 +929,16 @@ def _ch7(rows, month, nav, cite, run):
         ['章节文字', '%s 段' % num(dq7.get('sections')),
          '引用有效 %s 段' % num(dq7.get('with_valid_refs'))],
     ]
-    tables = [table('数据质量汇总', ['项目', '数值', '说明'], qbody,
-                    [ref('DQ-001', scope='global'), ref('DQ-002', scope='global'),
-                     ref('DQ-003', scope='global'), ref('DQ-004', scope='global'),
-                     ref('DQ-005', scope='summary'), ref('DQ-006', scope='global'),
-                     ref('DQ-007', scope='global'), ref('TCH-001-EXCLUDED', scope='global'),
-                     ref('TCH-004', scope='global')],
-                    '明细问题清单、导入批次、对账明细与人工调整记录见证据包。')]
+    return table('数据质量汇总', ['项目', '数值', '说明'], qbody,
+                 [ref('DQ-001', scope='global'), ref('DQ-002', scope='global'),
+                  ref('DQ-003', scope='global'), ref('DQ-004', scope='global'),
+                  ref('DQ-005', scope='summary'), ref('DQ-006', scope='global'),
+                  ref('DQ-007', scope='global'), ref('TCH-001-EXCLUDED', scope='global'),
+                  ref('TCH-004', scope='global')],
+                 '明细问题清单、导入批次、对账明细与人工调整记录见证据包。')
 
+
+def _t_impact(rows):
     ops11 = val(rows, 'OPS-011', scope='global') or {}
     fields = ops11.get('fields') or {}
     ibody = []
@@ -871,10 +948,466 @@ def _ch7(rows, month, nav, cite, run):
         st = fields.get(field) or {}
         ibody.append([label, num(st.get('known')), num(st.get('unknown')),
                       pct(st.get('known'), (st.get('known') or 0) + (st.get('unknown') or 0))])
-    tables.append(table('影响字段填写情况', ['字段', '已填写', '未填写', '填写率'], ibody,
-                        [ref('OPS-011', scope='global')],
-                        '未填写不为 0，合计仅统计已填写记录。'))
-    return _chapter('ch7', items, tables, _narrs(nav, cite, 'ch7'))
+    return table('影响字段填写情况', ['字段', '已填写', '未填写', '填写率'], ibody,
+                 [ref('OPS-011', scope='global')],
+                 '未填写不为 0，合计仅统计已填写记录。')
+
+
+# ---------- 公文版发布视图（Word / PDF / Markdown / HTML 正文） ----------
+# 版式参照《东华大学运维工作月报（2026年11月）》：两行标题 + 七章正文；
+# 正文不出现指标引用、生成角色与内部禁止表述，数字全部取自同一快照。
+
+def _n(v, dash='—'):
+    if v is None or v == '':
+        return dash
+    if isinstance(v, float):
+        if v.is_integer():
+            v = int(v)
+        else:
+            return ('%.2f' % v).rstrip('0').rstrip('.')
+    return str(v)
+
+
+def _qty(v, unit):
+    if v is None or v == '':
+        return '—'
+    return '%s %s' % (_n(v), unit)
+
+
+def _blk_p(text, kind='body'):
+    return {'type': 'p', 'text': text, 'kind': kind}
+
+
+def _blk_bullets(items):
+    return {'type': 'bullets', 'items': [{'label': a, 'text': b} for a, b in items]}
+
+
+def _blk_sub(text):
+    return {'type': 'subhead', 'text': text}
+
+
+def _blk_label(text):
+    return {'type': 'label', 'text': text}
+
+
+def _blk_table(columns, rows, widths, align='left', note=None, title=None):
+    return {'type': 'table', 'title': title, 'columns': list(columns),
+            'rows': [list(r) for r in rows], 'widths': list(widths), 'align': align,
+            'note': note}
+
+
+def _pub_month(month):
+    return '%s 年 %s 月' % (month[:4], int(month[5:7]))
+
+
+def _install_quantity(rows):
+    parts = []
+    for r in _rows_of(rows, 'SPC-002'):
+        e = r['effective'] or {}
+        unit = r['dimension'].get('unit')
+        if e.get('quantity') is None or not unit or unit == '*':
+            continue
+        parts.append('%s %s' % (_n(e.get('quantity')), unit))
+    return '；'.join(parts) if parts else '无已确认数量'
+
+
+def _material_total(rows):
+    mat3 = val(rows, 'MAT-003-MERGED', scope='global') or {}
+    if not mat3.get('combinable'):
+        return '不可合并（按单位分列）'
+    lo, hi = mat3.get('total_min'), mat3.get('total_max')
+    unit = mat3.get('report_unit') or ''
+    return _qty(lo, unit) if lo == hi else '约 %s—%s %s' % (_n(lo), _n(hi), unit)
+
+
+def _titles_suffix(v, limit=3):
+    titles = [t for t in (v.get('titles') or []) if t]
+    if not titles:
+        return ''
+    shown = '、'.join(titles[:limit])
+    return '（%s%s）' % (shown, ' 等 %d 项' % len(titles) if len(titles) > limit else '')
+
+
+def _publication(rows, month, run, nav):
+    import calendar
+
+    tch1 = val(rows, 'TCH-001', site_type='all') or {}
+    tch4 = val(rows, 'TCH-004', scope='global') or {}
+    tch8 = val(rows, 'TCH-008', site_type='all') or {}
+    ops1 = val(rows, 'OPS-001', site_type='all') or {}
+    ops2 = val(rows, 'OPS-002', site_type='all') or {}
+    ops3 = val(rows, 'OPS-003', site_type='all') or {}
+    ops5 = val(rows, 'OPS-005', site_type='all') or {}
+    ops6 = val(rows, 'OPS-006', site_type='all') or {}
+    spc1 = val(rows, 'SPC-001', scope='sessions') or {}
+    spc4 = val(rows, 'SPC-004', scope='events') or {}
+    spc5 = val(rows, 'SPC-005', scope='events') or {}
+    spc6 = val(rows, 'SPC-006', scope='events') or {}
+    spc7 = val(rows, 'SPC-007', scope='events') or {}
+    mat3 = val(rows, 'MAT-003-MERGED', scope='global') or {}
+    mat4 = val(rows, 'MAT-004', scope='global', unit='ALL') or {}
+    clm3 = val(rows, 'CLM-003', scope='global') or {}
+    clm4 = val(rows, 'CLM-004', scope='global') or {}
+    dq1 = val(rows, 'DQ-001', scope='global') or {}
+    dq2 = val(rows, 'DQ-002', scope='global') or {}
+    dq4 = val(rows, 'DQ-004', scope='global') or {}
+    dq5 = val(rows, 'DQ-005', scope='summary') or {}
+    dq6 = val(rows, 'DQ-006', scope='global') or {}
+    peak = val(rows, 'TCH-006', scope='imported') or val(rows, 'TCH-006', scope='calendar') or {}
+    avg_imported = val(rows, 'TCH-007', basis='imported') or {}
+
+    year, mon = int(month[:4]), int(month[5:7])
+    natural_days = calendar.monthrange(year, mon)[1]
+    media_hours = (val(rows, 'TCH-001', site_type='media') or {}).get('count')
+    lab_hours = (val(rows, 'TCH-001', site_type='lab') or {}).get('count')
+    other_hours = (val(rows, 'TCH-001', site_type='unallocated') or {}).get('count')
+    covered = tch4.get('covered_days')
+    expected = tch4.get('expected_days') or natural_days
+    missing = tch4.get('missing_days') or 0
+    teach_ok = (bool(tch4.get('imported_days'))
+                and (pick(rows, 'TCH-001', site_type='all') or {}).get('data_status') != 'missing')
+
+    # ---------- 一、工作概述 ----------
+    if teach_ok:
+        sites = '（多媒体教室 %s + 机房 %s%s）' % (
+            _n(media_hours), _n(lab_hours),
+            ' + 其他区域 %s' % _n(other_hours) if other_hours else '')
+        teach = '全月保障教学课时 %s 课时%s，排课覆盖 %s/%s 天%s' % (
+            _n(tch1.get('count')), sites, _n(covered), _n(expected),
+            '，缺失 %s 天按缺失计' % _n(missing) if missing else '')
+    else:
+        teach = '—（排课数据未导入，不按 0 课时计），排课覆盖 %s/%s 天' % (
+            _n(covered), _n(expected))
+    value_text = '；'.join(clm4.get('allowed') or []) or '暂无可证据化表述'
+    ch1_blocks = [
+        _blk_p(nav.get('ch1.summary') or '本月运维工作汇总如下。'),
+        _blk_bullets([
+            ('教学保障', teach),
+            ('运维投入', '完成日常巡检 %s 班次、处理维修及服务 %s 起、系统/软件/网络更新 %s 项'
+                         '（更新计入维修及服务）' % (_n(ops3.get('shifts')), _n(ops5.get('count')),
+                                                    _n(ops6.get('count')))),
+            ('设备保障', '配合完成教学设备安装 %s；本月耗材损耗合计 %s；关键设备更换 %s 件'
+                         % (_install_quantity(rows), _material_total(rows), _n(mat4.get('events')))),
+            ('专项保障', '完成考试保障 %s 场次（%s 个事件）、专项维护 %s 个事件'
+                         '（场次、事件数分别统计）' % (_n(spc1.get('sessions')),
+                                                    _n(spc1.get('events')), _n(spc4.get('events')))),
+        ]),
+        _blk_p(value_text + '。'),
+        _blk_p('统计周期：%d年%d月1日—%d年%d月%d日（共 %d 天）；数据截止 %s。' % (
+            year, mon, year, mon, expected, expected, run.get('cutoff_at') or '—'), 'note'),
+    ]
+
+    # ---------- 二、关键运维指标 ----------
+    core = [
+        ['保障教学课时', _qty(tch1.get('count'), '课时') if teach_ok else '—'],
+        ['日常巡检班次', _qty(ops3.get('shifts'), '次')],
+        ['维修及服务事件', _qty(ops5.get('count'), '起')],
+        ['系统/软件/网络更新', _qty(ops6.get('count'), '项')],
+        ['考试保障（机房专项）', _qty(spc1.get('sessions'), '场次')],
+        ['配合安装设备（审验）', _install_quantity(rows)],
+        ['耗材损耗合计', _material_total(rows) + '*'],
+        ['关键设备更换', _qty(mat4.get('events'), '件')],
+    ]
+    region = []
+    for site in list(SITE_TYPES) + ['all']:
+        r1 = val(rows, 'OPS-001', site_type=site) or {}
+        r3 = val(rows, 'OPS-003', site_type=site) or {}
+        r5 = val(rows, 'OPS-005', site_type=site) or {}
+        r6 = val(rows, 'OPS-006', site_type=site) or {}
+        r_t = val(rows, 'TCH-001', site_type=site) or {}
+        label = '合计' if site == 'all' else SITE_LABEL[site]
+        days = _qty(r1.get('days'), '天') if site != 'all' else (
+            '%s 天*' % _n(r1.get('days')) if r1.get('days') is not None else '—')
+        region.append([label, days, _n(r_t.get('count')) if teach_ok else '—',
+                       _n(r3.get('shifts')), _n(r5.get('count')), _n(r6.get('count'))])
+    if ops2.get('calendar_configured'):
+        region_note = ('* 工作天数为有实际工作记录的日期并集，不等于各区域相加；预期 %s 天，'
+                       '缺失 %s 天。课时、巡检、维修及更新可按区域相加。'
+                       % (_n(ops2.get('expected_days')), _n(ops2.get('missing_days'))))
+    else:
+        region_note = ('* 工作天数为有实际工作记录的日期并集，不等于各区域相加；未配置预期工作日历。'
+                       '课时、巡检、维修及更新可按区域相加。')
+    ch2_blocks = [
+        _blk_p('本月团队核心运维指标汇总如下：'),
+        _blk_table(['核心指标', '数量'], core, [7.62, 7.62],
+                   note='* 耗材损耗合计按精确记录与估算区间分列，不混记；安装配合设备为配合、'
+                        '辅助并审验性质，不计入关键设备更换。'),
+        _blk_p('分区域明细：'),
+        _blk_table(['区域', '工作天数', '保障课时', '日常巡检', '维修及服务', '系统软件更新'],
+                   region, [2.54] * 6, note=region_note),
+        _blk_p(nav.get('ch2.metrics') or ''),
+    ]
+
+    # ---------- 三、教学保障课时分析 ----------
+    if teach_ok:
+        overview = ('全月保障教学 %s 课时，其中多媒体教室 %s 课时、机房 %s 课时%s。%s %s 课时（%s）；'
+                    '已导入日期日均 %s 课时；本月有课教室 %s 间 / 已导入教室 %s 间（%s）。'
+                    % (_n(tch1.get('count')), _n(media_hours), _n(lab_hours),
+                       '、其他区域 %s 课时' % _n(other_hours) if other_hours else '',
+                       peak.get('label') or '单日峰值', _n(peak.get('value')),
+                       peak.get('date') or '无有效日期', _n(avg_imported.get('value')),
+                       _n(tch8.get('used_rooms')), _n(tch8.get('available_rooms')),
+                       pct(tch8.get('used_rooms'), tch8.get('available_rooms'))))
+    else:
+        overview = ('本月排课数据未导入，暂不输出课时结论（缺失日期按缺失计，不按 0 课时）。'
+                    '排课覆盖 %s/%s 天。' % (_n(covered), _n(expected)))
+    allowed = clm4.get('allowed') or []
+    ch3_blocks = [
+        _blk_sub('3.1 统计口径'),
+        _blk_p('课时来源于每日《排课表》PDF，按每日 13 个节次与「教室 × 节次」占用网格统计；'
+               '每占用一个「教室×节次」计 1 课时，类型分为课 / 借 / 考，备注列座位数不计入。'
+               '排课覆盖 %s/%s 天%s。' % (_n(covered), _n(expected),
+                                         '，缺失 %s 天按缺失计' % _n(missing) if missing else '')),
+        _blk_sub('3.2 总体情况'),
+        _blk_p(overview),
+        _blk_sub('3.3 全月逐日课时'),
+        _blk_p('下表为 %s 全月逐日课时：' % _pub_month(month)),
+        _pub_daily_table(rows),
+        _blk_sub('3.4 工作强度与价值'),
+        _blk_p('1）强度：全月 %s 课时教学保障，已导入日期日均 %s 课时，%s %s 课时，'
+               '对设备稳定性与现场快速响应提出持续要求。'
+               % (_n(tch1.get('count')), _n(avg_imported.get('value')),
+                  peak.get('label') or '单日峰值', _n(peak.get('value')))
+               if teach_ok else
+               '1）强度：排课数据未导入，暂不输出课时强度结论（缺失日期按缺失计，不按 0 课时）。'),
+        _blk_p('2）价值：%s。' % ('；'.join(allowed) if allowed else '暂无可证据化表述')),
+        _blk_p('3）闭环：保障流程按「课前巡检—课中响应—课后维护」执行；巡检、维修与课时数据'
+               '均取自同一运行版本快照。'),
+    ]
+
+    # ---------- 四、维修与故障处理 ----------
+    fault_rows = [r for r in _rows_of(rows, 'OPS-007')
+                  if r['dimension'].get('site_type') == 'media']
+    fault_rows.sort(key=lambda r: -((r['effective'] or {}).get('count') or 0))
+    fbody = [[(r['effective'] or {}).get('name'),
+              _n((r['effective'] or {}).get('count')),
+              '%.1f%%' % (((r['effective'] or {}).get('ratio') or 0) * 100)]
+             for r in fault_rows if ((r['effective'] or {}).get('count') or 0) > 0]
+    media_total = (val(rows, 'OPS-005', site_type='media') or {}).get('count') or 0
+    lab_total = (val(rows, 'OPS-005', site_type='lab') or {}).get('count')
+    unalloc_total = (val(rows, 'OPS-005', site_type='unallocated') or {}).get('count')
+    ch4_blocks = [
+        _blk_p('全月处理维修及服务 %s 起（多媒体 %s、机房 %s、其他区域 %s），其中系统/软件/网络更新 %s 项，'
+               '属于维修及服务的子集。多媒体教室故障类型分布如下：'
+               % (_n(ops5.get('count')), _n(media_total), _n(lab_total), _n(unalloc_total),
+                  _n(ops6.get('count')))),
+    ]
+    if fbody:
+        ch4_blocks.append(_blk_table(['故障类型', '次数', '占比'], fbody, [5.08, 5.08, 5.08],
+                                     align='center',
+                                     note='占比分母为多媒体维修及服务总量 %s 起；'
+                                          '机房记录不参与该分布。' % _n(media_total)))
+    else:
+        ch4_blocks.append(_blk_p('本月无多媒体故障记录。', 'note'))
+    ch4_blocks += [
+        _blk_label('机房典型问题：'),
+        _blk_p('机房本月维修及服务 %s 起；逐条处置记录见证据包。' % _n(lab_total)),
+        _blk_label('价值体现：'),
+        _blk_p('%s；影响字段未填写的不作「无中断」解读。'
+               % (clm3.get('allowable') or '本月不给出响应时效结论')),
+    ]
+
+    # ---------- 五、系统软件与耗材设备保障 ----------
+    mbody = _pub_material_rows(rows)
+    material_note = ('耗材按名称与数量列示；精确记录与估算区间分列，估算值不写成精确；'
+                     '报表单位不一致时不给出跨单位合计。')
+    if mbody and mat3.get('combinable') and mat3.get('total_min') is not None:
+        mbody.append(['合计', _material_total(rows)])
+    cats = []
+    for r in _rows_of(rows, 'MAT-005'):
+        e = r['effective'] or {}
+        qty = '；'.join('%s %s' % (_n(q), u) for u, q in
+                        sorted((e.get('quantity_by_unit') or {}).items()))
+        cats.append('%s %s（%s）' % (r['dimension'].get('asset_category'), _n(e.get('events')), qty))
+    ch5_blocks = [
+        _blk_sub('5.1 系统/软件/网络类更新'),
+        _blk_p('共 %s 项（多媒体 %s、机房 %s、其他区域 %s），按一条工作记录计一项，'
+               '更新计数包含在维修及服务之内。'
+               % (_n(ops6.get('count')),
+                  _n((val(rows, 'OPS-006', site_type='media') or {}).get('count')),
+                  _n((val(rows, 'OPS-006', site_type='lab') or {}).get('count')),
+                  _n((val(rows, 'OPS-006', site_type='unallocated') or {}).get('count')))),
+        _blk_sub('5.2 耗材损耗统计'),
+    ]
+    if mbody:
+        ch5_blocks.append(_blk_table(['耗材名称', '数量'], mbody, [7.62, 7.62], note=material_note))
+    else:
+        ch5_blocks.append(_blk_p('本月无已确认耗材记录。', 'note'))
+    ch5_blocks += [
+        _blk_sub('5.3 关键设备更换'),
+        _blk_p('本月更换关键设备 %s 件%s；待确认候选 %s 件；与安装项目关键字重叠 %s 件。'
+               % (_n(mat4.get('events')), '（%s）' % '、'.join(cats) if cats else '',
+                  _n(mat4.get('pending')), _n(mat4.get('overlapInstallItem')))),
+        _blk_p('另：本月配合完成教学设备安装 %s，该类工作为配合、辅助并审验性质，'
+               '不计入关键设备更换。' % _install_quantity(rows)),
+    ]
+
+    # ---------- 六、专项工作说明 ----------
+    install_rows, install_total = _pub_install_rows(rows)
+    special = [
+        _blk_p('本月专项工作按场次、事件数与设备数量分别统计，互不相加。安装项目分布如下：'),
+    ]
+    if install_rows:
+        install_rows.append(['合计', '—', install_total])
+        special.append(_blk_table(['安装项目', '分布明细', '数量'], install_rows,
+                                  [5.08, 5.08, 5.08]))
+        special.append(_blk_bullets([
+            (name, '%s，配合完成安装与功能审验。' % detail)
+            for name, detail, _qty_text in install_rows[:-1]]))
+    else:
+        special.append(_blk_p('本月无符合条件的安装记录。', 'note'))
+    by_building = spc1.get('byBuilding') or {}
+    bstr = '、'.join('%s %s 场次' % (k, _n(v))
+                    for k, v in sorted(by_building.items(), key=lambda kv: -kv[1]))
+    by_type = spc4.get('byType') or {}
+    tstr = '、'.join('%s %s 个' % (EVENT_TYPE_LABEL.get(k, k), _n(v))
+                    for k, v in sorted(by_type.items()) if v) or '无'
+    special += [
+        _blk_label('考试保障与专项维护：'),
+        _blk_bullets([
+            ('考试保障', '共 %s 场次、%s 个事件%s；场次与事件数分别统计。' % (
+                _n(spc1.get('sessions')), _n(spc1.get('events')),
+                '（楼栋分布：%s）' % bstr if bstr else '')),
+            ('专项维护', '%s 个事件（%s）%s。' % (
+                _n(spc4.get('events')), tstr, _titles_suffix(spc4))),
+            ('第三方测试与配合', '%s 个事件%s。' % (_n(spc7.get('events')),
+                                                 _titles_suffix(spc7))),
+        ]),
+        _blk_label('环境与网络专项：'),
+        _blk_bullets([
+            ('环境与网络专项', '%s 个事件、%s 个地点%s。' % (
+                _n(spc5.get('events')), _n(spc5.get('locations')), _titles_suffix(spc5))),
+        ]),
+        _blk_label('工具建设：'),
+        _blk_bullets([
+            ('工具建设', '%s 个事件%s。' % (_n(spc6.get('events')), _titles_suffix(spc6))),
+        ]),
+        _blk_p('场次、事件数、设备数量分别统计，互不相加；安装配合数量不与关键设备更换重复计数。',
+               'note'),
+    ]
+
+    # ---------- 七、统计说明 ----------
+    if ops2.get('calendar_configured'):
+        work_note = '预期 %s 天，缺失 %s 天' % (_n(ops2.get('expected_days')),
+                                            _n(ops2.get('missing_days')))
+    else:
+        work_note = '未配置预期工作日历'
+    ch7_blocks = [
+        _blk_p('1. 数据来源与版本：本报告汇总每日《排课表》PDF 与运维记录，数字取自运行版本 %s'
+               '（第 %s 版）的指标快照，导出未重新查询业务表；统计月份 %s，数据截止 %s，'
+               '生成时间 %s（生成人 %s）；指标口径 %s、模板 %s、公式 %s。'
+               % (run.get('id'), run.get('run_no'), month, run.get('cutoff_at') or '—',
+                  run.get('generated_at') or '—', run.get('generated_by') or '—',
+                  run.get('caliber_version'), run.get('template_version'),
+                  run.get('formula_version') or FORMULA_VERSION), 'note'),
+        _blk_p('2. 日常巡检班次：按实际工作记录中的巡检班次计；巡检中发现并处理的故障同时计入维修及服务。',
+               'note'),
+        _blk_p('3. 维修及服务事件：按有效工作记录中非巡检的维修与服务记录计；系统/软件/网络更新为其子集，'
+               '一条工作记录计一项，不重复相加；多媒体故障类型分布仅统计多媒体记录，'
+               '占比分母为多媒体维修及服务总量。', 'note'),
+        _blk_p('4. 耗材与设备：耗材按精确记录与估算区间分列，不把估算写成精确；仅在报表单位一致时'
+               '给出合计；采购数量、库存备件、安装支持设备与第三方测试设备不计入耗材与关键设备使用量；'
+               '关键设备更换仅统计已确认记录。', 'note'),
+        _blk_p('5. 教学课时：按每日 13 个节次与「教室 × 节次」占用网格统计，课/借/考均计 1 课时，'
+               '座位数不计；未导入日期按缺失计，不按 0 课时；逐日课时与合计取自同一快照。', 'note'),
+        _blk_p('6. 工作天数与数据质量：实际工作 %s 天（%s）；排课覆盖 %s/%s 天（缺失 %s 天）；'
+               '来源覆盖 %s/%s；证据完整性 %s/%s，缺证据的结论仅表述为「已登记记录显示」；'
+               '对账规则 %s/%s；人工调整 %s 条，原始工单、排课与配件记录未被修改；'
+               '重复记录 %s 条、未处理解析问题 %s 条均保留计数。'
+               % (_n(ops1.get('days')), work_note, _n(covered), _n(expected), _n(missing),
+                  _n(dq1.get('available')), _n(dq1.get('required')),
+                  _n(dq4.get('complete')), _n(dq4.get('requiring')),
+                  _n(dq5.get('passed')), _n(dq5.get('total')),
+                  _n((dq6.get('approved') or 0) + (dq6.get('pending') or 0)),
+                  _n(dq2.get('duplicateRecords')), _n(dq2.get('openParseIssues'))), 'note'),
+    ]
+
+    return {'title': ['东华大学松江校区多媒体教室及机房', '运维工作月报'],
+            'period': _pub_month(month),
+            'chapters': [
+                {'title': '一、工作概述', 'blocks': ch1_blocks},
+                {'title': '二、关键运维指标', 'blocks': ch2_blocks},
+                {'title': '三、教学保障课时分析', 'blocks': ch3_blocks},
+                {'title': '四、维修与故障处理', 'blocks': ch4_blocks},
+                {'title': '五、系统软件与耗材设备保障', 'blocks': ch5_blocks},
+                {'title': '六、专项工作说明', 'blocks': special},
+                {'title': '七、统计说明', 'blocks': ch7_blocks},
+            ]}
+
+
+def _pub_daily_table(rows):
+    dates = sorted(set(r['dimension'].get('date') for r in _rows_of(rows, 'TCH-005')
+                       if r['dimension'].get('date')))
+    show_other = any((r['effective'] or {}).get('unallocated') for r in _rows_of(rows, 'TCH-005'))
+    columns = ['日期', '多媒体教室', '机房'] + (['其他区域'] if show_other else []) + ['合计']
+    body = []
+    for d in dates:
+        row = pick(rows, 'TCH-005', date=d)
+        v = (row or {}).get('effective') or {}
+        if (row or {}).get('data_status') in ('missing', 'not_applicable'):
+            cells = ['—'] * (len(columns) - 1)
+        else:
+            cells = [_n(v.get('media')), _n(v.get('lab'))]
+            if show_other:
+                cells.append(_n(v.get('unallocated')))
+            cells.append(_n(v.get('total')))
+        body.append(['%d月%d日' % (int(d[5:7]), int(d[8:10]))] + cells)
+    width = 15.24 / len(columns)
+    return _blk_table(columns, body, [width] * len(columns), align='center',
+                      note='「—」表示排课数据未导入（缺失），不计为 0 课时；'
+                           '确认无课的日期按 0 计。')
+
+
+def _pub_material_rows(rows):
+    body = []
+    for r in sorted((x for x in _rows_of(rows, 'MAT-001') if x['effective']),
+                    key=lambda x: -((x['effective'] or {}).get('quantity') or 0)):
+        e = r['effective'] or {}
+        body.append([r['dimension'].get('material_name'),
+                     _qty(e.get('quantity'), r['dimension'].get('unit'))])
+    for r in sorted((x for x in _rows_of(rows, 'MAT-002') if x['effective']),
+                    key=lambda x: -((x['effective'] or {}).get('quantity_max') or 0)):
+        e = r['effective'] or {}
+        body.append([r['dimension'].get('material_name'),
+                     '约 %s—%s %s' % (_n(e.get('quantity_min')), _n(e.get('quantity_max')),
+                                      r['dimension'].get('unit'))])
+    return body
+
+
+def _pub_install_rows(rows):
+    buckets = {}
+    for r in _rows_of(rows, 'SPC-003'):
+        e = r['effective'] or {}
+        if not e:
+            continue
+        name = r['dimension'].get('item_name') or '未命名项目'
+        unit = e.get('unit') or ''
+        loc = r['dimension'].get('location') or '未记录地点'
+        b = buckets.setdefault((name, unit), {'qty': 0.0, 'locs': {}})
+        q = float(e.get('quantity') or 0)
+        b['qty'] += q
+        b['locs'][loc] = b['locs'].get(loc, 0) + q
+    body = []
+    unit_totals = {}
+    for (name, unit), b in sorted(buckets.items(), key=lambda kv: -kv[1]['qty']):
+        locs = sorted(b['locs'].items(), key=lambda kv: -kv[1])
+        detail = '、'.join('%s %s%s' % (loc, _n(q), ' ' + unit if unit else '')
+                          for loc, q in locs[:6])
+        if len(locs) > 6:
+            detail += '等 %d 个地点' % len(locs)
+        total = int(b['qty']) if float(b['qty']).is_integer() else b['qty']
+        body.append([name, detail, _qty(total, unit)])
+        unit_totals[unit] = unit_totals.get(unit, 0) + b['qty']
+    if len(unit_totals) == 1:
+        unit = list(unit_totals)[0]
+        total = list(unit_totals.values())[0]
+        total = int(total) if float(total).is_integer() else total
+        total_text = _qty(total, unit)
+    elif unit_totals:
+        total_text = '按单位分列'
+    else:
+        total_text = '—'
+    return body, total_text
 
 
 # ---------- 明细附表（仅证据包） ----------

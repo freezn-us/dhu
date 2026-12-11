@@ -43,7 +43,88 @@ def _citation_text(refs):
     return '（引用：%s）' % '、'.join(ids) if ids else ''
 
 
+def _md_blocks(blocks):
+    out = []
+    for b in blocks:
+        kind = b.get('type')
+        if kind == 'p':
+            out += [b['text'], '']
+        elif kind == 'subhead':
+            out += ['### %s' % b['text'], '']
+        elif kind == 'label':
+            out += ['**%s**' % b['text'], '']
+        elif kind == 'bullets':
+            for it in b['items']:
+                out.append('- **%s**：%s' % (it['label'], it['text']))
+            out.append('')
+        elif kind == 'table':
+            if b.get('title'):
+                out += ['**%s**' % b['title'], '']
+            if not b['rows']:
+                out += ['_本月无符合条件的记录。_', '']
+            else:
+                out.append('| ' + ' | '.join(_esc(c) for c in b['columns']) + ' |')
+                out.append('|' + '---|' * len(b['columns']))
+                for row in b['rows']:
+                    out.append('| ' + ' | '.join(_esc(c).replace('\n', ' ') for c in row) + ' |')
+                out.append('')
+            if b.get('note'):
+                out += ['> %s' % b['note'], '']
+    return out
+
+
+def _html_blocks(blocks):
+    parts = []
+    for b in blocks:
+        kind = b.get('type')
+        if kind == 'p':
+            parts.append('<p>%s</p>' % _esc(b['text']))
+        elif kind == 'subhead':
+            parts.append('<div class="subh">%s</div>' % _esc(b['text']))
+        elif kind == 'label':
+            parts.append('<div class="lab">%s</div>' % _esc(b['text']))
+        elif kind == 'bullets':
+            parts.append('<ul class="items">')
+            for it in b['items']:
+                parts.append('<li><b>%s</b>：%s</li>' % (_esc(it['label']), _esc(it['text'])))
+            parts.append('</ul>')
+        elif kind == 'table':
+            if b.get('title'):
+                parts.append('<div class="tt">%s</div>' % _esc(b['title']))
+            if not b['rows']:
+                parts.append('<div class="tnote">本月无符合条件的记录。</div>')
+                continue
+            parts.append('<table><thead><tr>' + ''.join('<th>%s</th>' % _esc(c)
+                                                     for c in b['columns']) + '</tr></thead><tbody>')
+            for row in b['rows']:
+                parts.append('<tr>' + ''.join('<td>%s</td>' % _esc(c) for c in row) + '</tr>')
+            parts.append('</tbody></table>')
+            if b.get('note'):
+                parts.append('<div class="tnote">%s</div>' % _esc(b['note']))
+    return ''.join(parts)
+
+
 def render_markdown(doc):
+    pub = doc.get('publication')
+    if pub:
+        out = ['# %s' % ''.join(pub.get('title') or []), '',
+               '## %s' % (pub.get('period') or ''), '']
+        out += ['> %s' % line for line in _header_lines(doc)]
+        out.append('')
+        if doc['quality']['blockers']:
+            out.append('## 发布阻塞项')
+            out += ['- [%s] %s' % (b.get('issue_type'), b.get('detail'))
+                    for b in doc['quality']['blockers']]
+            out.append('')
+        for ch in pub['chapters']:
+            out.append('## %s' % ch['title'])
+            out.append('')
+            out += _md_blocks(ch['blocks'])
+        out += ['---', '',
+                '说明：本表数字全部取自运行版本 %s 的指标快照，导出未重新查询业务表；'
+                '「—」表示数据缺失或未导入，不按 0 计。' % doc['run']['id'],
+                'AI 生成文字为草稿状态，需人工审核后发布；章节文字中的数字均为快照引用值。']
+        return '\n'.join(out)
     out = ['# %s 月报（%s）' % (doc['month'], STATUS_LABEL.get(doc['status'], doc['status'])), '']
     out += ['> %s' % line for line in _header_lines(doc)]
     out.append('')
@@ -113,11 +194,43 @@ th{background:#f8fafc}
 .badge.blocked{background:#fee2e2;color:#991b1b}.badge.warning{background:#fef9c3;color:#854d0e}
 .badge.ready{background:#e0f2fe;color:#075985}
 footer{margin-top:26px;border-top:1px solid #e2e8f0;padding-top:12px;color:#64748b;font-size:12px}
+.period{font-size:20px;font-weight:700;text-align:center;margin:2px 0 18px}
+h1.title{text-align:center;font-size:26px;line-height:1.4}
+.subh{font-size:14px;font-weight:700;margin:18px 0 6px}
+.lab{font-weight:700;margin:12px 0 4px}
+table th{background:#1F497D;color:#fff;text-align:center}
 @media print{body{margin:12mm}.nar{break-inside:avoid}table{break-inside:avoid}}
 """
 
 
 def render_html(doc):
+    pub = doc.get('publication')
+    if pub:
+        q = doc['quality']['status']
+        parts = ['<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">',
+                 '<title>%s</title><style>%s</style></head><body>' % (
+                     _esc(''.join(pub.get('title') or [])), HTML_CSS),
+                 '<h1 class="title">%s</h1><div class="period">%s</div>' % (
+                     '<br>'.join(_esc(t) for t in (pub.get('title') or [])),
+                     _esc(pub.get('period') or '')),
+                 '<div class="meta">' + ''.join('<div>%s</div>' % _esc(line)
+                                            for line in _header_lines(doc)) + '</div>']
+        if doc['quality']['blockers']:
+            parts.append('<h2>发布阻塞项</h2><ul class="items">')
+            for b in doc['quality']['blockers']:
+                parts.append('<li><b>%s</b>　%s</li>' % (_esc(b.get('issue_type')),
+                                                         _esc(b.get('detail'))))
+            parts.append('</ul>')
+        for ch in pub['chapters']:
+            parts.append('<h2>%s</h2>' % _esc(ch['title']))
+            parts.append(_html_blocks(ch['blocks']))
+        parts.append('<footer>数字取自运行版本 %s 的指标快照，导出未重新查询业务表；'
+                     '「—」表示缺失或未导入，不按 0 计。AI 章节文字需人工审核后发布。<br>'
+                     '口径 %s / 模板 %s / 公式 %s</footer>' % (
+                         _esc(doc['run']['id']), _esc(doc['caliberVersion']),
+                         _esc(doc['templateVersion']), _esc(doc['formulaVersion'])))
+        parts.append('</body></html>')
+        return ''.join(parts)
     q = doc['quality']['status']
     parts = ['<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">',
              '<title>%s 月报 · %s</title><style>%s</style></head><body>' % (
@@ -170,64 +283,38 @@ def render_html(doc):
 
 
 APP_NAME = '东华大学多媒体教室运维系统'
-QUALITY_LABEL = {'blocked': '存在阻塞项', 'warning': '需注意', 'ready': '数据可用'}
-FOOT_NOTE = ('数字取自运行版本 %s 的指标快照，导出未重新查询业务表；'
-             '「—」表示缺失或未导入，不按 0 计。AI 章节文字需人工审核后发布。')
-
-
-def _br(text):
-    return _esc(text).replace('\n', '<br/>')
-
-
-def _meta_pairs(doc):
-    pairs = []
-    for line in _header_lines(doc):
-        key, _, val = line.partition('：')
-        pairs.append((key, val) if val else ('', line))
-    return pairs
 
 
 def _draft_mark(status):
     return '' if status == 'published' else '草稿'
 
 
-def _col_widths(columns, rows, total):
-    n = len(columns)
-    weights = []
-    for i in range(n):
-        cells = [str(columns[i])] + [str(r[i]) for r in rows if i < len(r)]
-        weights.append(float(min(max(max(len(c) for c in cells), 4), 40)))
-    s = sum(weights) or 1.0
-    return [total * w / s for w in weights]
-
-
 def render_pdf(doc):
-    """把七章快照排成 A4 纵向 PDF：封面 + 页眉页脚 + 页码，未发布版本打「草稿」水印。"""
+    """按《东华大学运维工作月报》版式排版 PDF：Letter 纸张、无封面、仅保留页脚。"""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import ParagraphStyle
-    from reportlab.lib.units import mm
+    from reportlab.lib.units import cm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.pdfgen import canvas as pdfcanvas
-    from reportlab.platypus import (BaseDocTemplate, Frame, PageBreak, PageTemplate,
-                                    Paragraph, Spacer, Table, TableStyle)
+    from reportlab.platypus import (BaseDocTemplate, Frame, PageTemplate, Paragraph, Table,
+                                    TableStyle)
 
     font = 'STSong-Light'
     if font not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(UnicodeCIDFont(font))
+        pdfmetrics.registerFontFamily(font, normal=font, bold=font, italic=font,
+                                      boldItalic=font)
 
+    pub = doc['publication']
     run = doc['run']
     status_label = STATUS_LABEL.get(doc['status'], doc['status'])
-    quality_label = QUALITY_LABEL.get(doc['quality']['status'], doc['quality']['status'])
     mark = _draft_mark(doc['status'])
-    pw, ph = A4
-    lm = rm = 20 * mm
-    tm = 24 * mm
-    bm = 22 * mm
+    pw, ph = letter
+    lm = rm = 3.175 * cm
+    tm = bm = 2.54 * cm
     width = pw - lm - rm
-    head_left = '%s · %s 月报' % (APP_NAME, doc['month'])
-    head_right = '运行版本 %s（第 %s 版）' % (run['id'], run['run_no'])
     foot_left = '状态：%s　生成时间：%s' % (status_label, run.get('generated_at') or '')
 
     class _Canvas(pdfcanvas.Canvas):
@@ -249,17 +336,12 @@ def render_pdf(doc):
 
         def _chrome(self, page, total):
             self.saveState()
-            self.setFont(font, 8.5)
+            self.setFont(font, 8)
             self.setFillColor(colors.HexColor('#64748b'))
-            self.setStrokeColor(colors.HexColor('#e2e8f0'))
-            self.setLineWidth(0.5)
-            if page > 1:
-                self.drawString(lm, ph - 15 * mm, head_left)
-                self.drawRightString(pw - rm, ph - 15 * mm, head_right)
-                self.line(lm, ph - 17 * mm, pw - rm, ph - 17 * mm)
-            self.line(lm, bm - 6 * mm, pw - rm, bm - 6 * mm)
-            self.drawString(lm, bm - 11 * mm, foot_left)
-            self.drawRightString(pw - rm, bm - 11 * mm, '第 %d 页 / 共 %d 页' % (page, total))
+            self.drawString(lm, bm - 0.9 * cm, foot_left)
+            self.drawRightString(pw - rm, bm - 0.9 * cm,
+                                 '运行版本 %s（第 %s 版）　第 %d 页 / 共 %d 页'
+                                 % (run['id'], run['run_no'], page, total))
             self.restoreState()
 
     def _watermark(canv, _doc):
@@ -274,7 +356,7 @@ def render_pdf(doc):
         canv.restoreState()
 
     buf = io.BytesIO()
-    tpl = BaseDocTemplate(buf, pagesize=A4, leftMargin=lm, rightMargin=rm,
+    tpl = BaseDocTemplate(buf, pagesize=letter, leftMargin=lm, rightMargin=rm,
                           topMargin=tm, bottomMargin=bm,
                           title='%s 月报' % doc['month'], author=APP_NAME,
                           subject='%s 月报 %s' % (doc['month'], run['id']))
@@ -285,107 +367,77 @@ def render_pdf(doc):
     def st(name, size, leading, **kw):
         return ParagraphStyle(name, fontName=font, fontSize=size, leading=leading, **kw)
 
-    s_org = st('org', 15, 22, alignment=1, textColor=colors.HexColor('#475569'))
-    s_title = st('title', 30, 40, alignment=1, textColor=colors.HexColor('#0f172a'))
-    s_sub = st('sub', 12, 18, alignment=1, textColor=colors.HexColor('#64748b'))
-    s_h2 = st('h2', 15, 22, spaceBefore=14, spaceAfter=6,
-              textColor=colors.HexColor('#1d4ed8'))
-    s_item = st('item', 10.5, 16, leftIndent=6, spaceAfter=3)
-    s_note = st('note', 9, 13, leftIndent=16, textColor=colors.HexColor('#64748b'))
-    s_tt = st('tt', 10.5, 16, spaceBefore=8, spaceAfter=3,
-              textColor=colors.HexColor('#0f172a'))
-    s_tnote = st('tnote', 9, 13, spaceAfter=8, textColor=colors.HexColor('#64748b'))
-    s_cell = st('cell', 8.5, 12)
-    s_cellh = st('cellh', 8.5, 12, textColor=colors.HexColor('#0f172a'))
-    s_nar = st('nar', 10.5, 17, spaceBefore=6, spaceAfter=4, borderWidth=0.6,
-               borderColor=colors.HexColor('#cbd5e1'), borderPadding=8,
-               backColor=colors.HexColor('#fcfdff'))
-    s_cite = st('cite', 9, 13, spaceAfter=8, textColor=colors.HexColor('#2563eb'))
-    s_foot = st('foot', 9, 14, spaceBefore=14, textColor=colors.HexColor('#64748b'))
-    s_meta = st('meta', 10, 15)
-    s_metak = st('metak', 10, 15, textColor=colors.HexColor('#475569'))
+    s_title = st('title', 22, 30, alignment=1)
+    s_period = st('period', 14, 22, alignment=1, spaceBefore=4, spaceAfter=10)
+    s_h2 = st('h2', 15, 22, spaceBefore=10, spaceAfter=4)
+    s_sub = st('sub', 12.5, 19, spaceBefore=8, spaceAfter=3)
+    s_body = st('body', 10.5, 17, spaceAfter=3)
+    s_note = st('note', 9.5, 14, spaceAfter=4)
+    s_bullet = st('bullet', 10.5, 17, leftIndent=14, bulletIndent=2, spaceAfter=2)
+    s_label = st('label', 10.5, 17, spaceBefore=6, spaceAfter=2)
+    s_cell = st('cell', 9.5, 13)
+    s_cellc = st('cellc', 9.5, 13, alignment=1)
+    s_head = st('head', 10, 14, alignment=1, textColor=colors.white)
 
-    story = [Spacer(1, 38 * mm),
-             Paragraph(_esc(APP_NAME), s_org),
-             Spacer(1, 6 * mm),
-             Paragraph(_esc('%s 月报' % doc['month']), s_title),
-             Spacer(1, 5 * mm),
-             Paragraph(_esc('运行版本 %s（第 %s 版）' % (run['id'], run['run_no'])), s_sub),
-             Spacer(1, 3 * mm),
-             Paragraph(_esc('状态：%s　　质量：%s' % (status_label, quality_label)), s_sub),
-             Spacer(1, 14 * mm)]
-    meta = [[Paragraph(_esc(k), s_metak), Paragraph(_esc(v), s_meta)]
-            for k, v in _meta_pairs(doc)]
-    mt = Table(meta, colWidths=[32 * mm, width - 32 * mm], hAlign='CENTER')
-    mt.setStyle(TableStyle([
-        ('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#e2e8f0')),
-        ('BACKGROUND', (0, 0), (0, -1), colors.HexColor('#f8fafc')),
-        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-        ('LEFTPADDING', (0, 0), (-1, -1), 6),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
-        ('TOPPADDING', (0, 0), (-1, -1), 4),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-    ]))
-    story += [mt, Spacer(1, 10 * mm),
-              Paragraph(_esc('本文件由系统按指标快照自动生成；内容与同版本 Markdown / HTML 导出一致。'),
-                        s_sub),
-              PageBreak()]
-
+    story = []
+    for line in pub.get('title') or []:
+        story.append(Paragraph(_esc(line), s_title))
+    story.append(Paragraph(_esc(pub.get('period') or ''), s_period))
     if doc['quality']['blockers']:
-        story.append(Paragraph('发布阻塞项', s_h2))
-        for b in doc['quality']['blockers']:
-            story.append(Paragraph('%s　%s' % (_esc(b.get('issue_type')),
-                                              _esc(b.get('detail'))), s_item))
+        story.append(Paragraph('发布阻塞项：%s' % '；'.join(
+            '%s %s' % (b.get('issue_type'), b.get('detail'))
+            for b in doc['quality']['blockers']), s_note))
 
-    for ch in doc['chapters']:
+    for ch in pub['chapters']:
         story.append(Paragraph(_esc(ch['title']), s_h2))
-        for it in ch['items']:
-            cite = _citation_text([{'metric_id': r['metric_id']} for r in (it.get('refs') or [])])
-            story.append(Paragraph(
-                '<font color="#0f172a">%s</font>：%s%s' % (
-                    _esc(it['label']), _br(it['value']), _esc(cite)), s_item))
-            if it.get('note'):
-                story.append(Paragraph(_br(it['note']), s_note))
-        for tb in ch['tables']:
-            story.append(Paragraph(_esc(tb['title']), s_tt))
-            if not tb['rows']:
-                story.append(Paragraph('本月无符合条件的记录。', s_tnote))
-                continue
-            n = len(tb['columns'])
-            data = [[Paragraph(_br(c), s_cellh) for c in tb['columns']]]
-            for row in tb['rows']:
-                data.append([Paragraph(_br(row[i] if i < len(row) else ''), s_cell)
-                             for i in range(n)])
-            tbl = Table(data, colWidths=_col_widths(tb['columns'], tb['rows'], width),
-                        repeatRows=1, hAlign='LEFT')
-            tbl.setStyle(TableStyle([
-                ('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#e2e8f0')),
-                ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#f8fafc')),
-                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-                ('LEFTPADDING', (0, 0), (-1, -1), 4),
-                ('RIGHTPADDING', (0, 0), (-1, -1), 4),
-                ('TOPPADDING', (0, 0), (-1, -1), 3),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-            ]))
-            story.append(tbl)
-            if tb.get('note'):
-                story.append(Paragraph(_br(tb['note']), s_tnote))
-        for nar in ch['narratives']:
-            story.append(Paragraph(_br(nar['content']), s_nar))
-            cite = _citation_text(nar.get('citations'))
-            if cite:
-                story.append(Paragraph(
-                    _esc('%s　生成角色：%s' % (cite, nar.get('sectionKey') or '')), s_cite))
+        for b in ch['blocks']:
+            kind = b.get('type')
+            if kind == 'p':
+                story.append(Paragraph(_esc(b['text']),
+                                       s_note if b.get('kind') == 'note' else s_body))
+            elif kind == 'subhead':
+                story.append(Paragraph(_esc(b['text']), s_sub))
+            elif kind == 'label':
+                story.append(Paragraph('<b>%s</b>' % _esc(b['text']), s_label))
+            elif kind == 'bullets':
+                for it in b['items']:
+                    story.append(Paragraph('<b>%s</b>：%s' % (_esc(it['label']),
+                                                             _esc(it['text'])),
+                                           s_bullet, bulletText='·'))
+            elif kind == 'table':
+                n = len(b['columns'])
+                data = [[Paragraph(_esc(c), s_head) for c in b['columns']]]
+                cell_style = s_cellc if b.get('align') == 'center' else s_cell
+                for row in b['rows']:
+                    data.append([Paragraph(_esc(row[i] if i < len(row) else ''), cell_style)
+                                 for i in range(n)])
+                tbl = Table(data, colWidths=[w * cm for w in (b.get('widths') or [])],
+                            repeatRows=1, hAlign='CENTER')
+                tbl.setStyle(TableStyle([
+                    ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1F497D')),
+                    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                    ('LEFTPADDING', (0, 0), (-1, -1), 3),
+                    ('RIGHTPADDING', (0, 0), (-1, -1), 3),
+                    ('TOPPADDING', (0, 0), (-1, -1), 2),
+                    ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+                ]))
+                story.append(tbl)
+                if b.get('note'):
+                    story.append(Paragraph(_esc(b['note']), s_note))
 
-    story.append(Paragraph(_esc(FOOT_NOTE % run['id']), s_foot))
     tpl.build(story, canvasmaker=_Canvas)
     return buf.getvalue()
 
 
-def _docx_field(paragraph, instr):
+def _docx_field(paragraph, instr, size=8):
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
+    from docx.shared import Pt
     run = paragraph.add_run()
+    run.font.name = '微软雅黑'
+    run.font.size = Pt(size)
+    run._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
     begin = OxmlElement('w:fldChar')
     begin.set(qn('w:fldCharType'), 'begin')
     text = OxmlElement('w:instrText')
@@ -404,20 +456,6 @@ def _docx_shade(cell, fill):
     shd.set(qn('w:val'), 'clear')
     shd.set(qn('w:fill'), fill)
     cell._tc.get_or_add_tcPr().append(shd)
-
-
-def _docx_box(paragraph, color='cbd5e1'):
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
-    pbdr = OxmlElement('w:pBdr')
-    for edge in ('top', 'left', 'bottom', 'right'):
-        el = OxmlElement('w:' + edge)
-        el.set(qn('w:val'), 'single')
-        el.set(qn('w:sz'), '6')
-        el.set(qn('w:space'), '6')
-        el.set(qn('w:color'), color)
-        pbdr.append(el)
-    paragraph._p.get_or_add_pPr().append(pbdr)
 
 
 def _docx_watermark(paragraph, text):
@@ -449,15 +487,17 @@ def _docx_watermark(paragraph, text):
 
 
 def render_docx(doc):
-    """把七章快照排成可再编辑的 Word：封面 + 页眉页脚 + 页码，未发布版本打「草稿」水印。"""
+    """按《东华大学运维工作月报》版式输出可再编辑 Word：无封面，仅保留页脚。"""
     from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+    from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Cm, Pt, RGBColor
 
+    pub = doc['publication']
     run = doc['run']
     status_label = STATUS_LABEL.get(doc['status'], doc['status'])
-    quality_label = QUALITY_LABEL.get(doc['quality']['status'], doc['quality']['status'])
     mark = _draft_mark(doc['status'])
     d = Document()
 
@@ -465,28 +505,17 @@ def render_docx(doc):
     normal.font.name = '微软雅黑'
     normal.font.size = Pt(10.5)
     normal.element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
+    normal.paragraph_format.space_after = Pt(2)
+    normal.paragraph_format.line_spacing = 1.15
 
     sec = d.sections[0]
-    sec.top_margin = Cm(2.4)
-    sec.bottom_margin = Cm(2.0)
-    sec.left_margin = Cm(2.0)
-    sec.right_margin = Cm(2.0)
-    body_width = Cm(17.0)
-
-    def para(container, text='', size=10.5, bold=False, color=None, align=None,
-             indent=None, before=None, after=None):
-        p = container.add_paragraph()
-        if text:
-            add(p, text, size, bold, color)
-        if align is not None:
-            p.alignment = align
-        if indent is not None:
-            p.paragraph_format.left_indent = Cm(indent)
-        if before is not None:
-            p.paragraph_format.space_before = Pt(before)
-        if after is not None:
-            p.paragraph_format.space_after = Pt(after)
-        return p
+    sec.page_width = Cm(21.59)
+    sec.page_height = Cm(27.94)
+    sec.top_margin = Cm(2.54)
+    sec.bottom_margin = Cm(2.54)
+    sec.left_margin = Cm(3.175)
+    sec.right_margin = Cm(3.175)
+    body_width = Cm(15.24)
 
     def add(p, text, size=10.5, bold=False, color=None):
         r = p.add_run(text)
@@ -498,108 +527,101 @@ def render_docx(doc):
         r._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
         return r
 
+    def para(text='', size=10.5, bold=False, color=None, align=None, before=None, after=None):
+        p = d.add_paragraph()
+        if text:
+            add(p, text, size, bold, color)
+        if align is not None:
+            p.alignment = align
+        if before is not None:
+            p.paragraph_format.space_before = Pt(before)
+        if after is not None:
+            p.paragraph_format.space_after = Pt(after)
+        return p
+
     hdr = sec.header.paragraphs[0]
-    hdr.paragraph_format.tab_stops.add_tab_stop(body_width, WD_TAB_ALIGNMENT.RIGHT)
-    add(hdr, '%s · %s 月报' % (APP_NAME, doc['month']), 9, color='64748b')
-    hdr.add_run('\t')
-    add(hdr, ('【%s】' % mark if mark else '') + '运行版本 %s' % run['id'], 9, color='64748b')
     if mark:
         _docx_watermark(hdr, mark)
 
     ftr = sec.footer.paragraphs[0]
     ftr.paragraph_format.tab_stops.add_tab_stop(body_width, WD_TAB_ALIGNMENT.RIGHT)
     add(ftr, '状态：%s　生成时间：%s' % (status_label, run.get('generated_at') or ''),
-        9, color='64748b')
+        8, color='64748b')
     ftr.add_run('\t')
-    add(ftr, '第 ', 9, color='64748b')
+    add(ftr, '运行版本 %s（第 %s 版）　第 ' % (run['id'], run['run_no']), 8, color='64748b')
     _docx_field(ftr, 'PAGE')
-    add(ftr, ' 页 / 共 ', 9, color='64748b')
+    add(ftr, ' 页 / 共 ', 8, color='64748b')
     _docx_field(ftr, 'NUMPAGES')
-    add(ftr, ' 页', 9, color='64748b')
+    add(ftr, ' 页', 8, color='64748b')
 
-    para(d, '', before=60)
-    para(d, APP_NAME, 15, color='475569', align=WD_ALIGN_PARAGRAPH.CENTER, after=10)
-    para(d, '%s 月报' % doc['month'], 28, bold=True, color='0f172a',
-         align=WD_ALIGN_PARAGRAPH.CENTER, after=10)
-    para(d, '运行版本 %s（第 %s 版）' % (run['id'], run['run_no']), 12, color='64748b',
-         align=WD_ALIGN_PARAGRAPH.CENTER, after=4)
-    para(d, '状态：%s　　质量：%s' % (status_label, quality_label), 12, color='64748b',
-         align=WD_ALIGN_PARAGRAPH.CENTER, after=24)
-
-    meta = d.add_table(rows=0, cols=2)
-    meta.style = 'Table Grid'
-    for k, v in _meta_pairs(doc):
-        cells = meta.add_row().cells
-        cells[0].text = k
-        cells[1].text = v
-        _docx_shade(cells[0], 'f8fafc')
-        cells[0].width = Cm(4.0)
-        cells[1].width = Cm(13.0)
-        for c in cells:
-            for p in c.paragraphs:
-                for r in p.runs:
-                    r.font.size = Pt(10)
-                    r.font.name = '微软雅黑'
-                    r._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
-    para(d, '本文件由系统按指标快照自动生成；内容与同版本 Markdown / HTML 导出一致。',
-         9, color='64748b', align=WD_ALIGN_PARAGRAPH.CENTER, before=18)
-    d.add_page_break()
+    for line in pub.get('title') or []:
+        para(line, 22, True, align=WD_ALIGN_PARAGRAPH.CENTER, after=0)
+    para(pub.get('period') or '', 14, True, align=WD_ALIGN_PARAGRAPH.CENTER,
+         before=6, after=10)
 
     if doc['quality']['blockers']:
-        para(d, '发布阻塞项', 15, bold=True, color='1d4ed8', before=8, after=6)
-        for b in doc['quality']['blockers']:
-            para(d, '%s　%s' % (b.get('issue_type'), b.get('detail')), 10.5,
-                 indent=0.4, after=3)
+        para('发布阻塞项：%s' % '；'.join('%s %s' % (b.get('issue_type'), b.get('detail'))
+                                    for b in doc['quality']['blockers']), 9.5, after=6)
 
-    for ch in doc['chapters']:
-        para(d, ch['title'], 15, bold=True, color='1d4ed8', before=14, after=6)
-        for it in ch['items']:
-            p = para(d, '', indent=0.3, after=3)
-            add(p, it['label'] + '：', 10.5, bold=True, color='0f172a')
-            add(p, str(it['value'] if it['value'] is not None else ''), 10.5)
-            cite = _citation_text([{'metric_id': r['metric_id']} for r in (it.get('refs') or [])])
-            if cite:
-                add(p, cite, 9, color='2563eb')
-            if it.get('note'):
-                para(d, it['note'], 9, color='64748b', indent=0.8, after=3)
-        for tb in ch['tables']:
-            para(d, tb['title'], 10.5, bold=True, color='0f172a', before=8, after=3)
-            if not tb['rows']:
-                para(d, '本月无符合条件的记录。', 9, color='64748b', after=8)
-                continue
-            widths = _col_widths(tb['columns'], tb['rows'], 17.0)
-            t = d.add_table(rows=1, cols=len(tb['columns']))
-            t.style = 'Table Grid'
-            t.autofit = False
-            for i, col in enumerate(tb['columns']):
-                cell = t.rows[0].cells[i]
-                cell.text = str(col)
-                _docx_shade(cell, 'f8fafc')
-            for row in tb['rows']:
-                cells = t.add_row().cells
-                for i in range(len(tb['columns'])):
-                    cells[i].text = str(row[i] if i < len(row) else '')
-            for ri, row in enumerate(t.rows):
-                for i, cell in enumerate(row.cells):
-                    cell.width = Cm(widths[i])
-                    for p in cell.paragraphs:
-                        for r in p.runs:
-                            r.font.size = Pt(8.5)
-                            r.font.name = '微软雅黑'
-                            r._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
-                            if ri == 0:
-                                r.font.bold = True
-            if tb.get('note'):
-                para(d, tb['note'], 9, color='64748b', after=8)
-        for nar in ch['narratives']:
-            p = para(d, nar['content'], 10.5, before=6, after=2)
-            _docx_box(p)
-            cite = _citation_text(nar.get('citations'))
-            if cite:
-                para(d, '%s　生成角色：%s' % (cite, nar.get('sectionKey') or ''), 9,
-                     color='2563eb', after=8)
+    def add_table(block):
+        columns, rows = block['columns'], block['rows']
+        n = len(columns)
+        widths = block.get('widths') or [15.24 / n] * n
+        t = d.add_table(rows=1, cols=n)
+        t.style = 'Table Grid'
+        t.alignment = WD_TABLE_ALIGNMENT.CENTER
+        t.autofit = False
+        layout = OxmlElement('w:tblLayout')
+        layout.set(qn('w:type'), 'fixed')
+        t._tbl.tblPr.append(layout)
+        header = t.rows[0]
+        tr_pr = header._tr.get_or_add_trPr()
+        repeat = OxmlElement('w:tblHeader')
+        repeat.set(qn('w:val'), 'true')
+        tr_pr.append(repeat)
+        for i, col in enumerate(columns):
+            cell = header.cells[i]
+            _docx_shade(cell, '1F497D')
+            p = cell.paragraphs[0]
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            add(p, str(col), 10, True, 'FFFFFF')
+        for row in rows:
+            cells = t.add_row().cells
+            for i in range(n):
+                p = cells[i].paragraphs[0]
+                if block.get('align') == 'center':
+                    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                add(p, str(row[i] if i < len(row) else ''), 9.5)
+        for row in t.rows:
+            for i, cell in enumerate(row.cells):
+                cell.width = Cm(widths[i] if i < len(widths) else 15.24 / n)
+        for i, col in enumerate(t.columns):
+            col.width = Cm(widths[i] if i < len(widths) else 15.24 / n)
 
-    para(d, FOOT_NOTE % run['id'], 9, color='64748b', before=14)
+    for ch in pub['chapters']:
+        para(ch['title'], 15, True, before=10, after=4)
+        for b in ch['blocks']:
+            kind = b.get('type')
+            if kind == 'p':
+                para(b['text'], 9.5 if b.get('kind') == 'note' else 10.5, after=3)
+            elif kind == 'subhead':
+                para(b['text'], 12.5, True, before=8, after=3)
+            elif kind == 'label':
+                para(b['text'], 10.5, True, before=4, after=2)
+            elif kind == 'bullets':
+                for it in b['items']:
+                    p = d.add_paragraph(style='List Bullet')
+                    p.paragraph_format.space_after = Pt(2)
+                    add(p, it['label'] + '：', 10.5, True)
+                    add(p, it['text'], 10.5)
+            elif kind == 'table':
+                add_table(b)
+                if b.get('note'):
+                    para(b['note'], 9.5, after=6)
+
+    d.core_properties.title = '东华大学松江校区多媒体教室及机房运维工作月报'
+    d.core_properties.subject = '%s 月报 %s' % (doc['month'], run['id'])
+    d.core_properties.author = APP_NAME
     out = io.BytesIO()
     d.save(out)
     return out.getvalue()

@@ -366,15 +366,16 @@ def api_flow_test():
               all(k not in blob4 for k in ('license', '授权指纹', 'secret')) and
               'model_name' not in json.dumps(doc['run'], ensure_ascii=False), '')
 
-        # 正文只保留统计与分析，明细一律不进正文
+        # 正文保留全月汇总与逐日课时，逐条/逐地点/批次/稽核明细不进正文
         all_titles = [t['title'] for ch in doc['chapters'] for t in ch['tables']]
-        detail_titles = ('逐日课时表', '典型问题候选（教室级）', '耗材明细', '安装项目分布明细',
+        detail_titles = ('典型问题候选（教室级）', '耗材明细', '安装项目分布明细',
                          '数据来源与导入批次', '缺失、重复、未分类与冲突', '对账结果',
                          '人工补充与调整', '区域明细表')
         leaked_detail = [t for t in all_titles if t in detail_titles]
-        check('正文不含逐日/逐条/逐地点/批次与稽核明细表', not leaked_detail, leaked_detail)
+        check('正文不含逐条/逐地点/批次与稽核明细表', not leaked_detail, leaked_detail)
+        check('第三章正文包含全月逐日课时表', '全月逐日课时' in all_titles, all_titles)
         ch7 = [c for c in doc['chapters'] if c['key'] == 'ch7'][0]
-        check('第七章改为数据质量说明', ch7['title'].endswith('数据质量说明')
+        check('第七章改为统计说明', ch7['title'].endswith('统计说明')
               and any(t['title'] == '数据质量汇总' for t in ch7['tables']), ch7['title'])
         check('正文给出构成与占比统计',
               any('占比' in ' '.join(t['columns']) for ch in doc['chapters'] for t in ch['tables']),
