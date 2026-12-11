@@ -356,8 +356,8 @@ def api_flow_test():
               doc.get('caliberVersion'))
         ch2 = [c for c in doc['chapters'] if c['key'] == 'ch2'][0]
         titles = [t['title'] for t in ch2['tables']]
-        check('第二章输出核心指标表与区域明细表',
-              any('核心指标' in t for t in titles) and any('区域' in t for t in titles), titles)
+        check('第二章输出核心指标表与区域汇总表',
+              any('核心指标' in t for t in titles) and any('区域汇总' in t for t in titles), titles)
         ch4 = [c for c in doc['chapters'] if c['key'] == 'ch4'][0]
         blob4 = json.dumps(ch4, ensure_ascii=False)
         check('典型问题标注待人工确认', '待人工确认' in blob4 or not any(
@@ -366,15 +366,35 @@ def api_flow_test():
               all(k not in blob4 for k in ('license', '授权指纹', 'secret')) and
               'model_name' not in json.dumps(doc['run'], ensure_ascii=False), '')
 
-        # 缺失日期不按 0 计
+        # 正文只保留统计与分析，明细一律不进正文
+        all_titles = [t['title'] for ch in doc['chapters'] for t in ch['tables']]
+        detail_titles = ('逐日课时表', '典型问题候选（教室级）', '耗材明细', '安装项目分布明细',
+                         '数据来源与导入批次', '缺失、重复、未分类与冲突', '对账结果',
+                         '人工补充与调整', '区域明细表')
+        leaked_detail = [t for t in all_titles if t in detail_titles]
+        check('正文不含逐日/逐条/逐地点/批次与稽核明细表', not leaked_detail, leaked_detail)
+        ch7 = [c for c in doc['chapters'] if c['key'] == 'ch7'][0]
+        check('第七章改为数据质量说明', ch7['title'].endswith('数据质量说明')
+              and any(t['title'] == '数据质量汇总' for t in ch7['tables']), ch7['title'])
+        check('正文给出构成与占比统计',
+              any('占比' in ' '.join(t['columns']) for ch in doc['chapters'] for t in ch['tables']),
+              all_titles)
+
+        # 缺失日期不按 0 计（明细在证据包）
         code, d2 = req('/api/report/monthly/report/%s' % run_id, tokens['viewer'])
         check('只读账号可读取月报文档', code == 200, code)
-        ch3 = [c for c in d2['report']['chapters'] if c['key'] == 'ch3'][0]
-        daily = [t for t in ch3['tables'] if '逐日' in t['title']]
-        rows = daily[0]['rows'] if daily else []
-        zero_missing = [r for r in rows if r[0] not in ('2026-11-01', '2026-11-02') and r[2] == 0]
-        check('未导入日期显示为「—」而不是 0', bool(rows) and not zero_missing,
-              rows[:3] if rows else 'no table')
+        code, ev_body, _ = req_raw('/api/report/monthly/report/%s/export?format=evidence' % run_id,
+                                   tokens['exporter'])
+        check('证据包含明细附表',
+              code == 200 and '明细附表' in ev_body and '逐日课时表' in ev_body
+              and '典型问题候选（教室级）' in ev_body and '对账结果' in ev_body,
+              (code, len(ev_body), ev_body[:200]))
+        daily_lines = [ln for ln in ev_body.splitlines() if ln.startswith('| 2026-11-')]
+        zero_missing = [ln for ln in daily_lines
+                        if not ln.startswith('| 2026-11-01 |') and not ln.startswith('| 2026-11-02 |')
+                        and '| 0 |' in ln]
+        check('未导入日期显示为「—」而不是 0', bool(daily_lines) and not zero_missing,
+              daily_lines[:3] if daily_lines else 'no daily rows')
 
         # 人工调整
         code, r = req('/api/report/monthly/report/%s/adjustments' % run_id, tokens['editor'],

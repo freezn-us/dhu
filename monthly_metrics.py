@@ -991,15 +991,19 @@ def metrics_dq(f, c, rows, ctx):
                     '条', 'complete', 'warning' if adj.get('pending') or adj.get('unmatched')
                     else 'ready', {}, [], ['人工调整保留原值与调整依据']))
 
-    nar = ctx.get('narratives') or {}
-    out.append(_row('DQ-007', {'scope': 'global'}, None,
-                    {'sections': nar.get('count', 0), 'with_valid_refs': nar.get('valid', 0),
-                     'ratio': _ratio(nar.get('valid', 0), nar.get('count', 0))
-                     if nar.get('count') else None,
-                     'reviewed': nar.get('reviewed', 0), 'agents': nar.get('agents', {})},
-                    '章节', 'complete', 'ready' if nar.get('count') else 'warning', {}, [],
-                    ['AI 文字未审核前均为草稿']))
+    out.append(narrative_status_row(ctx.get('narratives') or {}))
     return out, rules
+
+
+def narrative_status_row(nar):
+    """DQ-007 章节文字状态；文字生成后需要用真实段落数刷新一次。"""
+    return _row('DQ-007', {'scope': 'global'}, None,
+                {'sections': nar.get('count', 0), 'with_valid_refs': nar.get('valid', 0),
+                 'ratio': _ratio(nar.get('valid', 0), nar.get('count', 0))
+                 if nar.get('count') else None,
+                 'reviewed': nar.get('reviewed', 0), 'agents': nar.get('agents', {})},
+                '章节', 'complete', 'ready' if nar.get('count') else 'warning', {}, [],
+                ['AI 文字未审核前均为草稿'])
 
 
 def reconcile(rows, f):

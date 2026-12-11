@@ -381,8 +381,12 @@ def main():
         check('V29 CSV 导出含指标表头与快照行数',
               '指标ID' in csvt and '数据状态' in csvt
               and len(csvt.strip().splitlines()) > 60, len(csvt.strip().splitlines()))
-        check('V30 证据包导出列出来源记录',
-              '月报证据包' in ev and ('material_usages' in ev or 'schedule_' in ev), ev[:160])
+        check('V30 证据包导出含明细附表与来源记录',
+              '月报证据包' in ev and '明细附表' in ev and '逐日课时表' in ev
+              and ('material_usages' in ev or 'schedule_' in ev), ev[:160])
+        check('V30b 正文导出不含明细表',
+              all(t not in md for t in ('逐日课时表', '安装项目分布明细', '数据来源与导入批次')),
+              [t for t in ('逐日课时表', '安装项目分布明细', '数据来源与导入批次') if t in md])
         leaked = [k for k in ('license', 'License', '授权指纹', '模型名称', 'system prompt',
                               'INTERNAL_PROMPT')
                   if k in md or k in html or k in csvt or k in ev

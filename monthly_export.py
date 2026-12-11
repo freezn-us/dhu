@@ -627,7 +627,9 @@ def render_metrics_csv(c, run_id):
 
 
 def render_evidence_md(conn, run_id):
-    """证据包说明：把快照关联的源记录列出，供人工复核数字来源。"""
+    """证据包说明：明细附表 + 快照关联的源记录，供人工复核数字来源。"""
+    import monthly_doc as DOC
+
     c = conn.cursor()
     run = dict(c.execute('SELECT * FROM report_runs WHERE id=?', (run_id,)).fetchone())
     out = ['# 月报证据包 · %s' % run['id'], '']
@@ -637,6 +639,27 @@ def render_evidence_md(conn, run_id):
                                                     'formulaVersion': 'monthly-formula-v1',
                                                     'status': run['status'],
                                                     'quality': {'status': 'ready'}})]
+    out.append('')
+    detail = DOC.build_detail(conn, run_id)
+    out.append('## 明细附表')
+    out.append('')
+    out.append('> 正文只保留统计与分析；逐日、逐条、逐地点、逐批次与稽核过程明细如下。')
+    out.append('')
+    for tb in (detail or {}).get('tables', []):
+        out.append('### %s' % tb['title'])
+        out.append('')
+        if not tb['rows']:
+            out.append('_本月无符合条件的记录。_')
+        else:
+            out.append('| ' + ' | '.join(_esc(col) for col in tb['columns']) + ' |')
+            out.append('|' + '---|' * len(tb['columns']))
+            for row in tb['rows']:
+                out.append('| ' + ' | '.join(_esc(v).replace('\n', ' ') for v in row) + ' |')
+        if tb.get('note'):
+            out.append('')
+            out.append('> %s' % tb['note'])
+        out.append('')
+    out.append('## 源记录证据')
     out.append('')
     evid = c.execute('SELECT * FROM report_evidence WHERE run_id=? '
                      'ORDER BY metric_id, source_table LIMIT 3000', (run_id,)).fetchall()

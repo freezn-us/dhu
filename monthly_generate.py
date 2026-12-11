@@ -365,6 +365,7 @@ def generate_report(conn, month, actor, note=None):
     adj_stats['pending'] = ctx['adjustments'].get('pending', 0)
     adj_stats['rejected'] = ctx['adjustments'].get('rejected', 0)
     ctx['adjustments'] = adj_stats
+    rows, rules = MM.compute_quality(c, f, rows, ctx)
     narratives = DOC.build_narratives(rows, month)
     ctx['narratives'] = {
         'count': len(narratives),
@@ -373,7 +374,13 @@ def generate_report(conn, month, actor, note=None):
         'agents': dict((k, sum(1 for n in narratives if n['agent_key'] == k))
                        for k in sorted(set(n['agent_key'] for n in narratives))),
     }
-    rows, rules = MM.compute_quality(c, f, rows, ctx)
+    refreshed = MM.narrative_status_row(ctx['narratives'])
+    for i, r in enumerate(rows):
+        if r['metric_id'] == 'DQ-007':
+            rows[i] = refreshed
+            break
+    else:
+        rows.append(refreshed)
 
     metric_hash = _sha(*[ '%s|%s|%s' % (r['metric_id'], _dj(r['dimension']),
                                          json.dumps(r.get('effective'), ensure_ascii=False))
