@@ -670,8 +670,8 @@
   function setStatus(action) {
     if (!report || !report.run) return;
     var runId = report.run.id;
-    if (action === 'reject' || action === 'reopen') {
-      U.modal(action === 'reject' ? '驳回月报' : '退回草稿',
+    if (action === 'reject') {
+      U.modal('驳回月报',
         '<div class="form"><div class="field"><label>原因<span class="req">*</span></label>' +
         '<textarea class="input" id="st-note" rows="3" placeholder="说明需要补充或修正的内容"></textarea></div></div>',
         '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
@@ -685,7 +685,7 @@
     var runId = report && report.run ? report.run.id : '';
     var note = (forceNote !== undefined && forceNote !== null) ? forceNote
       : (((document.getElementById('st-note') || {}).value || '').trim());
-    if ((action === 'reject' || action === 'reopen') && !note) {
+    if (action === 'reject' && !note) {
       U.toast('该操作必须填写原因', 'err');
       return;
     }
@@ -704,6 +704,35 @@
         repErr = '发布被阻塞：' + bs.map(function (b) { return b.issue_type; }).join('；');
         App.render();
       }
+    });
+  }
+
+  function rollbackRun(runId, runNo) {
+    if (!runId) return;
+    if (!canApprove()) { U.toast('版本回滚需要「月报审核」权限', 'err'); return; }
+    U.modal('版本回滚（退回草稿）',
+      '<div class="form"><div class="field"><label>回滚原因<span class="req">*</span></label>' +
+      '<textarea class="input" id="st-note" rows="3" placeholder="说明为什么需要回滚，例如：发布后发现 11-05 停电处置漏记"></textarea></div></div>' +
+      '<div class="hint" style="margin-top:8px">第 ' + esc(runNo) + ' 版将从「已发布」退回「草稿」：审核人与发布时间清空，' +
+      '该版本导出重新标注为草稿；已发布的其他版本不受影响。回滚会写入审核轨迹，请填写原因。</div>',
+      '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
+      '<button class="btn btn-primary" onclick="Views.monthly.doRollback(\'' + esc(runId) + '\',' +
+      Number(runNo) + ')">确认回滚</button>');
+  }
+
+  function doRollback(runId, runNo) {
+    var note = (((document.getElementById('st-note') || {}).value || '')).trim();
+    if (!note) { U.toast('版本回滚必须填写原因', 'err'); return; }
+    busy = true;
+    S.monthlySetStatus(runId, 'reopen', note).then(function () {
+      busy = false;
+      U.closeModal();
+      U.toast('第 ' + runNo + ' 版已回滚为草稿', 'ok');
+      if (report && report.run && report.run.id === runId) loadReport(runId);
+      S.monthlyOverview(month).then(function (ov) { overview = ov; App.render(); });
+    }).catch(function (e) {
+      busy = false;
+      U.toast(e.message || '回滚失败', 'err');
     });
   }
 
@@ -827,20 +856,29 @@
       return '<div class="card"><div class="empty">本月还没有运行版本。' +
         (canGenerate() ? '点击「生成新版月报」创建第一版。' : '需「月报生成」权限才能创建。') + '</div></div>';
     }
+    var currentPub = '';
+    runs.forEach(function (r) { if (!currentPub && r.status === 'published') currentPub = r.id; });
     var rows = runs.map(function (r) {
       return '<tr' + (report && report.run && report.run.id === r.id ? ' style="background:var(--bg)"' : '') + '>' +
         '<td><a href="javascript:Views.monthly.loadReport(\'' + esc(r.id) + '\')">' + esc(r.id) + '</a></td>' +
         '<td>第 ' + esc(r.run_no) + ' 版</td>' +
-        '<td>' + tag(RUN_STATUS, r.status) + '</td>' +
+        '<td>' + tag(RUN_STATUS, r.status) +
+          (r.id === currentPub ? ' <span class="tag tag-green">当前发布</span>' : '') + '</td>' +
         '<td>' + esc(r.generated_at || '—') + '</td>' +
         '<td>' + esc(r.generated_by || '—') + '</td>' +
         '<td style="font-size:12px;color:var(--sub)">' + esc(r.approved_by ? r.approved_by + ' · ' + (r.approved_at || '') : '—') + '</td>' +
+        '<td>' + ((r.status === 'published' && canApprove())
+          ? '<button class="btn btn-ghost btn-sm" ' + (busy ? 'disabled' : '') +
+            ' onclick="Views.monthly.rollbackRun(\'' + esc(r.id) + '\',' + Number(r.run_no) + ')">回滚为草稿</button>'
+          : '—') + '</td>' +
         '</tr>';
     }).join('');
     return '<div class="card"><div class="card-title">运行版本</div>' +
       '<div class="table-scroll"><table class="data-table"><thead><tr><th>版本</th><th>序号</th>' +
-      '<th>状态</th><th>生成时间</th><th>生成人</th><th>审核人/时间</th></tr></thead><tbody>' +
-      rows + '</tbody></table></div></div>';
+      '<th>状态</th><th>生成时间</th><th>生成人</th><th>审核人/时间</th><th>操作</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div>' +
+      '<div class="hint" style="margin-top:6px">「当前发布」为本月序号最大（最新）的已发布版本；' +
+      '版本回滚会把所选版本从「已发布」退回「草稿」并写入审核轨迹，已发布的其他版本不受影响。</div></div>';
   }
 
   function reportActionsHtml() {
@@ -861,7 +899,11 @@
           (busy ? 'disabled' : '') + '>审核通过并发布</button>' +
           '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.setStatus(\'reject\')">驳回</button>');
       }
-      if (st === 'published' || st === 'rejected') {
+      if (st === 'published') {
+        btns.push('<button class="btn btn-ghost btn-sm" onclick="Views.monthly.rollbackRun(\'' +
+          esc(report.run.id) + '\',' + Number(report.run.run_no) + ')">版本回滚</button>');
+      }
+      if (st === 'rejected') {
         btns.push('<button class="btn btn-ghost btn-sm" onclick="Views.monthly.setStatus(\'reopen\')">退回草稿</button>');
       }
     }
@@ -1043,6 +1085,7 @@
     addCalendar: addCalendar, saveCalendar: saveCalendar,
     generateReport: generateReport, doGenerate: doGenerate, loadReport: loadReport,
     setStatus: setStatus, doSetStatus: doSetStatus, exportReport: exportReport,
+    rollbackRun: rollbackRun, doRollback: doRollback,
     pickAdjust: pickAdjust, doAdjust: doAdjust,
     reviewAdjust: reviewAdjust, doReviewAdjust: doReviewAdjust
   };

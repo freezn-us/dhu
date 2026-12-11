@@ -503,6 +503,42 @@ def main():
               pg_maker.locator('.data-table tr:has-text("第 ")').count() >= 2,
               pg_maker.locator('.data-table tr').count())
 
+        # ---------- 版本回滚：显式界面操作 ----------
+        pg_maker.evaluate("Views.monthly.loadReport(%s)" % json.dumps(run_id))
+        pg_maker.wait_for_timeout(1500)
+        check('V46a 无审核权限账号看不到回滚入口',
+              pg_maker.locator('button:has-text("回滚为草稿")').count() == 0
+              and pg_maker.locator('button:has-text("版本回滚")').count() == 0)
+        pg_appr.evaluate("Views.monthly.setTab('report')")
+        pg_appr.wait_for_timeout(600)
+        pg_appr.evaluate("Views.monthly.loadReport(%s)" % json.dumps(run_id))
+        pg_appr.wait_for_timeout(1500)
+        check('V46b 审核账号在列表与详情页均可见回滚入口',
+              pg_appr.locator('button:has-text("回滚为草稿")').count() >= 1
+              and pg_appr.locator('button:has-text("版本回滚")').count() >= 1)
+        check('V46c 最新已发布版本标记为当前发布',
+              pg_appr.locator('span.tag:has-text("当前发布")').count() == 1)
+        pg_appr.locator('button:has-text("回滚为草稿")').first.click()
+        pg_appr.wait_for_timeout(500)
+        check('V46d 回滚弹窗说明影响并要求原因',
+              pg_appr.locator('#st-note').count() == 1
+              and '退回「草稿」' in pg_appr.content())
+        pg_appr.locator('.modal-foot button:has-text("确认回滚")').click()
+        pg_appr.wait_for_timeout(900)
+        check('V46e 未填原因时回滚被拒绝', run_status(run_id)['status'] == 'published',
+              run_status(run_id))
+        pg_appr.fill('#st-note', '发布后发现 11-05 停电处置漏记，回滚后重新生成')
+        pg_appr.locator('.modal-foot button:has-text("确认回滚")').click()
+        pg_appr.wait_for_timeout(1800)
+        st = run_status(run_id)
+        check('V46f 回滚后版本退回草稿并清空审核人',
+              st['status'] == 'draft' and not st['approved_at'] and not st['approved_by'], st)
+        acts = [x['action'] for x in q('SELECT action FROM report_approvals WHERE run_id=? '
+                                       'ORDER BY acted_at, id', (run_id,))]
+        check('V46g 回滚写入审核轨迹', acts and acts[-1] == 'reopen', acts)
+        check('V46h 回滚后列表不再标记当前发布',
+              pg_appr.locator('span.tag:has-text("当前发布")').count() == 0)
+
         check('V47 全流程页面无脚本错误', not errors, errors[:3])
     finally:
         for c in ctxs:
