@@ -4076,6 +4076,15 @@ try:
 except Exception as e:  # 模块缺失或注册失败不应影响既有业务
     log.warning('月报模块注册失败：%s', e)
 
+# ---------- 正式月报：生成运行版本、审核发布与导出 ----------
+try:
+    import monthly_generate
+    app.register_blueprint(monthly_generate.create_blueprint(
+        get_db=get_db, require_auth=require_auth, require_perm=require_perm,
+        audit_write=audit_write))
+except Exception as e:
+    log.warning('正式月报模块注册失败：%s', e)
+
 
 if __name__ == '__main__':
     # PyInstaller --noconsole 模式下 stdout/stderr 为 None，需兜底避免 print/werkzeug 日志崩溃

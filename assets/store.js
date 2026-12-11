@@ -4180,6 +4180,53 @@
   // 历史数据迁移：仅管理员，界面触发替代命令行 --migrate-monthly
   function monthlyMigrate() { return apiPost('report/monthly/migrate', {}); }
 
+  // ---------- 正式月报：生成、审核发布、导出、指标调整 ----------
+  function monthlyGenerate(month, note) {
+    return apiPost('report/monthly/generate', { month: month || '', note: note || '' });
+  }
+  function monthlyReport(runId) {
+    return apiGet('report/monthly/report/' + encodeURIComponent(runId));
+  }
+  function monthlyReportDetail(runId) {
+    return apiGet('report/monthly/report/' + encodeURIComponent(runId) + '/detail');
+  }
+  function monthlySetStatus(runId, action, note) {
+    return apiPost('report/monthly/report/' + encodeURIComponent(runId) + '/status',
+      { action: action, note: note || '' });
+  }
+  function monthlyCreateAdjustment(runId, data) {
+    return apiPost('report/monthly/report/' + encodeURIComponent(runId) + '/adjustments', data);
+  }
+  function monthlyReviewAdjustment(id, action, note) {
+    return apiPost('report/monthly/adjustment/' + encodeURIComponent(id) + '/review',
+      { action: action, note: note || '' });
+  }
+  // 导出走浏览器下载：保留服务端给的文件名，导出内容不含授权与模型信息
+  function monthlyExport(runId, format) {
+    var path = 'report/monthly/report/' + encodeURIComponent(runId) + '/export?format=' +
+      encodeURIComponent(format);
+    return fetch('/api/' + path, { headers: authHeaders() }).then(function (r) {
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          var err = new Error(j.error || ('导出失败（HTTP ' + r.status + '）'));
+          err.status = r.status;
+          throw err;
+        });
+      }
+      var disp = r.headers.get('Content-Disposition') || '';
+      var m = /filename\*=UTF-8''([^;]+)/.exec(disp);
+      var name = m ? decodeURIComponent(m[1]) : (runId + '.' + format);
+      return r.blob().then(function (blob) {
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url; a.download = name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+        return { name: name };
+      });
+    });
+  }
+
   // ---------- 演示数据 / 清空 ----------
   function resetDemo() {
     state = emptyState();
@@ -4271,6 +4318,10 @@
     monthlyCreateMaterial: monthlyCreateMaterial, monthlyCreateAsset: monthlyCreateAsset,
     monthlyCreateEvent: monthlyCreateEvent, monthlySaveCalendar: monthlySaveCalendar,
     monthlyReview: monthlyReview, monthlyMigrate: monthlyMigrate,
+    monthlyGenerate: monthlyGenerate, monthlyReport: monthlyReport,
+    monthlyReportDetail: monthlyReportDetail, monthlySetStatus: monthlySetStatus,
+    monthlyCreateAdjustment: monthlyCreateAdjustment,
+    monthlyReviewAdjustment: monthlyReviewAdjustment, monthlyExport: monthlyExport,
     addFaultType: addFaultType, removeFaultType: removeFaultType, renameFaultType: renameFaultType,
     addSymptom: addSymptom, updateSymptom: updateSymptom, removeSymptom: removeSymptom,
     buildFaultDictWorkbook: buildFaultDictWorkbook, previewFaultImport: previewFaultImport, commitFaultImport: commitFaultImport,

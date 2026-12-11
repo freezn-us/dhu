@@ -1,4 +1,4 @@
-/* 月报工作台：数据完整性概览、待审核队列、人工补充录入 */
+/* 月报工作台：数据完整性概览、待审核队列、人工补充录入、正式月报生成与发布 */
 (function () {
   'use strict';
   var S = window.Store, U = window.UI;
@@ -8,6 +8,9 @@
   var overview = null, manual = null;
   var loading = false, loaded = false, seq = 0, errMsg = '';
   var migrating = false, migrateErr = '';
+  var report = null, repLoading = false, repErr = '', repSeq = 0;
+  var generating = false, busy = false;
+  var detail = null, detailRun = '', detailLoading = false;
   var evSessions = [], evItems = [];
 
   var SITE = { media: '多媒体教室', lab: '机房', unallocated: '其他区域' };
@@ -92,13 +95,32 @@
     });
   }
 
-  function reload() { load(); }
+  function reload() {
+    load();
+    if (report && report.run) {
+      detail = null;
+      detailRun = '';
+      loadReport(report.run.id);
+    }
+  }
   function setMonth(v) {
     if (!v) return;
     month = v;
+    report = null;
+    repErr = '';
+    repSeq++;
+    detail = null;
+    detailRun = '';
     load();
   }
-  function setTab(t) { tab = t; App.render(); }
+  function setTab(t) {
+    tab = t;
+    if (t === 'report' && !report && !repLoading && !repErr) {
+      var runs = (overview && overview.runs) || [];
+      if (runs.length) loadReport(runs[0].id);
+    }
+    App.render();
+  }
 
   // ---------- 概览 ----------
   function overviewHtml() {
@@ -568,20 +590,412 @@
     });
   }
 
-  // ---------- 渲染 ----------
+  // ---------- 正式月报 ----------
+  function canGenerate() { return S.hasPermission('monthly_report_generate'); }
+  function canExport() { return S.hasPermission('monthly_report_export'); }
+
+  var RUN_STATUS = {
+    draft: ['草稿（未发布）', 'tag-orange'], submitted: ['待审核', 'tag-blue'],
+    published: ['已发布', 'tag-green'], rejected: ['已驳回', 'tag-red']
+  };
+  var QUALITY = { blocked: ['存在阻塞项', 'tag-red'], warning: ['需注意', 'tag-orange'], ready: ['数据可用', 'tag-green'] };
+  var ADJ_STATUS = {
+    pending: ['待审核', 'tag-orange'], approved: ['已批准', 'tag-green'],
+    rejected: ['已驳回', 'tag-red']
+  };
+
+  function citationText(list) {
+    var ids = [];
+    (list || []).forEach(function (c) {
+      var id = (c && c.metric_id) || c;
+      if (id && ids.indexOf(id) < 0) ids.push(id);
+    });
+    return ids.length ? '引用：' + ids.join('、') : '';
+  }
+
+  function loadReport(runId) {
+    if (!runId) { report = null; App.render(); return; }
+    if (detailRun !== runId) { detail = null; detailRun = ''; }
+    var my = ++repSeq;
+    repLoading = true;
+    repErr = '';
+    App.render();
+    S.monthlyReport(runId).then(function (res) {
+      if (my !== repSeq) return;
+      report = res.report || null;
+      repLoading = false;
+      App.render();
+    }).catch(function (e) {
+      if (my !== repSeq) return;
+      repLoading = false;
+      repErr = e.status === 403 ? '当前账号没有月报查看权限（需要「统计报表」权限）' : (e.message || '读取失败');
+      App.render();
+    });
+  }
+
+  function generateReport() {
+    U.modal('生成正式月报',
+      '<div class="form"><div class="field"><label>统计月份</label>' +
+      '<input class="input" value="' + esc(month) + '" disabled></div>' +
+      '<div class="field"><label>版本备注</label>' +
+      '<textarea class="input" id="rp-note" rows="3" placeholder="本次生成的背景，例如：补录 11-05 停电后重新生成"></textarea></div>' +
+      '</div><div class="hint" style="margin-top:8px">生成只做快照与组装：数字取自规范化表，' +
+      '章节文字为草稿并标注引用指标；已批准的月报调整会自动沿用。</div>',
+      '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
+      '<button class="btn btn-primary" onclick="Views.monthly.doGenerate()">生成新版本</button>');
+  }
+
+  function doGenerate() {
+    var note = ((document.getElementById('rp-note') || {}).value || '').trim();
+    generating = true;
+    repErr = '';
+    App.render();
+    S.monthlyGenerate(month, note).then(function (res) {
+      generating = false;
+      U.closeModal();
+      U.toast('已生成运行版本 ' + ((res && res.runId) || ''), 'ok');
+      tab = 'report';
+      report = (res && res.report) || null;
+      detail = null;
+      detailRun = '';
+      S.monthlyOverview(month).then(function (ov) { overview = ov; App.render(); });
+    }).catch(function (e) {
+      generating = false;
+      repErr = e.message || '生成失败';
+      U.toast(repErr, 'err');
+      App.render();
+    });
+  }
+
+  function setStatus(action) {
+    if (!report || !report.run) return;
+    var runId = report.run.id;
+    if (action === 'reject' || action === 'reopen') {
+      U.modal(action === 'reject' ? '驳回月报' : '退回草稿',
+        '<div class="form"><div class="field"><label>原因<span class="req">*</span></label>' +
+        '<textarea class="input" id="st-note" rows="3" placeholder="说明需要补充或修正的内容"></textarea></div></div>',
+        '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
+        '<button class="btn btn-primary" onclick="Views.monthly.doSetStatus(\'' + action + '\')">确认</button>');
+      return;
+    }
+    doSetStatus(action, '');
+  }
+
+  function doSetStatus(action, forceNote) {
+    var runId = report && report.run ? report.run.id : '';
+    var note = (forceNote !== undefined && forceNote !== null) ? forceNote
+      : (((document.getElementById('st-note') || {}).value || '').trim());
+    if ((action === 'reject' || action === 'reopen') && !note) {
+      U.toast('该操作必须填写原因', 'err');
+      return;
+    }
+    busy = true;
+    S.monthlySetStatus(runId, action, note).then(function () {
+      busy = false;
+      U.closeModal();
+      U.toast(action === 'publish' ? '月报已发布' : '状态已更新', 'ok');
+      loadReport(runId);
+      S.monthlyOverview(month).then(function (ov) { overview = ov; App.render(); });
+    }).catch(function (e) {
+      busy = false;
+      var bs = (e.payload && e.payload.blockers) || [];
+      U.toast(e.message || '操作失败', 'err');
+      if (bs.length) {
+        repErr = '发布被阻塞：' + bs.map(function (b) { return b.issue_type; }).join('；');
+        App.render();
+      }
+    });
+  }
+
+  function exportReport(fmt) {
+    if (!report || !report.run) return;
+    S.monthlyExport(report.run.id, fmt).then(function (r) {
+      U.toast('已下载 ' + ((r && r.name) || fmt), 'ok');
+    }).catch(function (e) { U.toast(e.message || '导出失败', 'err'); });
+  }
+
+  function metricRowLabel(r) {
+    var dim = r.dimension_json || '{}';
+    return r.metric_id + '　' + (dim === '{}' ? '（无维度）' : dim);
+  }
+
+  function metricOptionsHtml(chKey) {
+    var rows = ((detail && detail.metrics) || []).slice();
+    if (!rows.length) return '';
+    if (chKey) {
+      var ch = null;
+      (report.chapters || []).forEach(function (x) { if (x.key === chKey) ch = x; });
+      var ids = (ch && ch.refs) || [];
+      if (ids.length) {
+        rows = rows.filter(function (r) { return ids.indexOf(r.metric_id) >= 0; });
+      }
+    }
+    return rows.map(function (r) {
+      return '<option value="' + esc(r.metric_id + '\u0001' + (r.dimension_json || '{}')) + '">' +
+        esc(metricRowLabel(r)) + '</option>';
+    }).join('');
+  }
+
+  function pickAdjust(chKey) {
+    if (!report || !report.run) return;
+    var runId = report.run.id;
+    if (!detail || detailRun !== runId) {
+      detailLoading = true;
+      App.render();
+      S.monthlyReportDetail(runId).then(function (res) {
+        detailLoading = false;
+        detail = res.detail || res || null;
+        detailRun = runId;
+        App.render();
+        openAdjustForm(chKey);
+      }).catch(function (e) {
+        detailLoading = false;
+        U.toast(e.message || '读取指标快照失败', 'err');
+        App.render();
+      });
+      return;
+    }
+    openAdjustForm(chKey);
+  }
+
+  function openAdjustForm(chKey) {
+    var opts = metricOptionsHtml(chKey);
+    if (!opts) { U.toast('本版快照没有可选指标，请先重新生成月报', 'err'); return; }
+    U.modal('新增指标调整',
+      '<div class="form">' +
+      '<div class="field"><label>指标与维度<span class="req">*</span></label>' +
+      '<select class="input" id="aj-sel">' + opts + '</select></div>' +
+      '<div class="field"><label>方式</label><select class="input" id="aj-mode">' +
+      '<option value="replace">替换生效值</option><option value="fill_missing">仅填补缺失值</option></select></div>' +
+      '<div class="field"><label>调整后值（JSON）<span class="req">*</span></label>' +
+      '<textarea class="input" id="aj-after" rows="3" placeholder=\'{"count": 12}\'></textarea></div>' +
+      '<div class="field"><label>原因<span class="req">*</span></label>' +
+      '<textarea class="input" id="aj-reason" rows="2"></textarea></div>' +
+      '<div class="field"><label>依据 / 计算公式</label>' +
+      '<input class="input" id="aj-basis" placeholder="例如：资产盘点表 11 月版"></div>' +
+      '</div><div class="hint" style="margin-top:8px">只能选择本版快照里真实存在的指标维度；' +
+      '调整不覆盖原始值，审核通过后在重新生成时生效。</div>',
+      '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
+      '<button class="btn btn-primary" onclick="Views.monthly.doAdjust()">提交调整</button>');
+  }
+
+  function doAdjust() {
+    var sel = ((document.getElementById('aj-sel') || {}).value || '');
+    var parts = sel.split('\u0001');
+    var metricId = (parts[0] || '').trim();
+    var dimension;
+    try { dimension = JSON.parse(parts[1] || '{}'); } catch (e) { U.toast('维度解析失败', 'err'); return; }
+    var val = function (id) { return ((document.getElementById(id) || {}).value || '').trim(); };
+    var after;
+    try { after = JSON.parse(val('aj-after') || 'null'); } catch (e) { U.toast('调整后值需为 JSON', 'err'); return; }
+    if (after === null) { U.toast('请填写调整后值', 'err'); return; }
+    if (!val('aj-reason')) { U.toast('请填写调整原因', 'err'); return; }
+    S.monthlyCreateAdjustment(report.run.id, {
+      metric_id: metricId, dimension: dimension, adjustment_mode: val('aj-mode') || 'replace',
+      after_value: after, reason: val('aj-reason'), basis: val('aj-basis')
+    }).then(function () {
+      U.closeModal();
+      U.toast('调整已提交，待审核', 'ok');
+      loadReport(report.run.id);
+    }).catch(function (e) { U.toast(e.message || '提交失败', 'err'); });
+  }
+
+  function reviewAdjust(id, action) {
+    if (action === 'reject') {
+      U.modal('驳回指标调整',
+        '<div class="form"><div class="field"><label>驳回原因<span class="req">*</span></label>' +
+        '<textarea class="input" id="aj-note" rows="3"></textarea></div></div>',
+        '<button class="btn btn-ghost" onclick="UI.closeModal()">取消</button>' +
+        '<button class="btn btn-primary" onclick="Views.monthly.doReviewAdjust(\'' + esc(id) + '\',\'reject\')">确认驳回</button>');
+      return;
+    }
+    doReviewAdjust(id, action);
+  }
+
+  function doReviewAdjust(id, action) {
+    var note = ((document.getElementById('aj-note') || {}).value || '').trim();
+    S.monthlyReviewAdjustment(id, action, note).then(function () {
+      U.closeModal();
+      U.toast(action === 'confirm' ? '调整已批准，重新生成后生效' : '调整已驳回', 'ok');
+      loadReport(report ? report.run.id : '');
+    }).catch(function (e) { U.toast(e.message || '审核失败', 'err'); });
+  }
+
+  function reportListHtml() {
+    var runs = (overview && overview.runs) || [];
+    if (!runs.length) {
+      return '<div class="card"><div class="empty">本月还没有运行版本。' +
+        (canGenerate() ? '点击「生成新版月报」创建第一版。' : '需「月报生成」权限才能创建。') + '</div></div>';
+    }
+    var rows = runs.map(function (r) {
+      return '<tr' + (report && report.run && report.run.id === r.id ? ' style="background:var(--bg)"' : '') + '>' +
+        '<td><a href="javascript:Views.monthly.loadReport(\'' + esc(r.id) + '\')">' + esc(r.id) + '</a></td>' +
+        '<td>第 ' + esc(r.run_no) + ' 版</td>' +
+        '<td>' + tag(RUN_STATUS, r.status) + '</td>' +
+        '<td>' + esc(r.generated_at || '—') + '</td>' +
+        '<td>' + esc(r.generated_by || '—') + '</td>' +
+        '<td style="font-size:12px;color:var(--sub)">' + esc(r.approved_by ? r.approved_by + ' · ' + (r.approved_at || '') : '—') + '</td>' +
+        '</tr>';
+    }).join('');
+    return '<div class="card"><div class="card-title">运行版本</div>' +
+      '<div class="table-scroll"><table class="data-table"><thead><tr><th>版本</th><th>序号</th>' +
+      '<th>状态</th><th>生成时间</th><th>生成人</th><th>审核人/时间</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div></div>';
+  }
+
+  function reportActionsHtml() {
+    if (!report || !report.run) return '';
+    var st = report.run.status;
+    var btns = [];
+    if (canGenerate()) {
+      btns.push('<button class="btn btn-ghost btn-sm" onclick="Views.monthly.generateReport()"' +
+        (generating ? ' disabled' : '') + '>' + U.icon('refresh') + (generating ? '生成中…' : '生成新版月报') + '</button>');
+    }
+    if (canApprove()) {
+      if (st === 'draft' || st === 'rejected') {
+        btns.push('<button class="btn btn-primary btn-sm" onclick="Views.monthly.setStatus(\'submit\')" ' +
+          (busy ? 'disabled' : '') + '>提交审核</button>');
+      }
+      if (st === 'submitted') {
+        btns.push('<button class="btn btn-primary btn-sm" onclick="Views.monthly.setStatus(\'publish\')" ' +
+          (busy ? 'disabled' : '') + '>审核通过并发布</button>' +
+          '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.setStatus(\'reject\')">驳回</button>');
+      }
+      if (st === 'published' || st === 'rejected') {
+        btns.push('<button class="btn btn-ghost btn-sm" onclick="Views.monthly.setStatus(\'reopen\')">退回草稿</button>');
+      }
+    }
+    if (canExport()) {
+      btns.push('<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'md\')">导出 Markdown</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'html\')">导出 HTML</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'csv\')">导出指标 CSV</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'evidence\')">导出证据包</button>');
+    }
+    return '<div class="head-actions" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">' +
+      (btns.length ? btns.join('') : '<span class="hint">当前账号无生成/审核/导出权限，只能查看</span>') + '</div>';
+  }
+
+  function reportMetaHtml() {
+    var q = report.quality || {};
+    var qr = QUALITY[q.status] || ['未判定', 'tag-gray'];
+    var lines = [
+      '统计月份：' + report.month,
+      '运行版本：' + report.run.id + '（第 ' + report.run.run_no + ' 版）',
+      '生成时间：' + num(report.run.generated_at) + '　生成人：' + num(report.run.generated_by),
+      '数据截止：' + num(report.run.cutoff_at),
+      '指标口径：' + report.caliberVersion + '　模板：' + report.templateVersion + '　公式：' + report.formulaVersion,
+      '审核状态：' + ((RUN_STATUS[report.status] || [report.status])[0]) +
+        (report.run.approved_by ? '　审核人/时间：' + report.run.approved_by + ' / ' + num(report.run.approved_at) : ''),
+      '指标条数：' + report.metricCount + '　章节文字：' + (report.narrativeStatus === 'reviewed' ? '已审核' : '草稿待审')
+    ];
+    var html = '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center">' +
+      '<div class="card-title" style="margin:0">正式月报 · ' + esc(report.month) + '</div>' +
+      '<span class="tag ' + qr[1] + '">' + qr[0] + '</span></div>' +
+      '<div style="margin-top:8px;font-size:12px;color:var(--sub);line-height:1.9">' +
+      lines.map(function (l) { return '<div>' + esc(l) + '</div>'; }).join('') + '</div></div>';
+    if ((q.blockers || []).length) {
+      html += '<div class="card"><div class="alert err"><b>发布阻塞项（' + q.blockers.length + '）</b>' +
+        q.blockers.map(function (b) {
+          return '<div style="margin-top:4px">· [' + esc(b.issue_type) + '] ' + esc(b.detail) + '</div>';
+        }).join('') + '</div></div>';
+    }
+    if ((q.warnings || []).length) {
+      html += '<div class="card"><div class="alert warn"><b>需注意（' + q.warnings.length + '）</b>' +
+        q.warnings.map(function (b) {
+          return '<div style="margin-top:4px">· [' + esc(b.issue_type) + '] ' + esc(b.detail) + '</div>';
+        }).join('') + '</div></div>';
+    }
+    return html;
+  }
+
+  function chapterHtml(ch) {
+    var items = (ch.items || []).map(function (it) {
+      var refs = (it.refs || []).map(function (r) { return r.metric_id; }).filter(function (v, i, a) { return a.indexOf(v) === i; });
+      return '<li><b>' + esc(it.label) + '</b>：' + esc(it.value) +
+        (refs.length ? ' <span class="hint">引用 ' + esc(refs.join('、')) + '</span>' : '') +
+        (it.note ? '<div class="hint">' + esc(it.note) + '</div>' : '') + '</li>';
+    }).join('');
+    var tables = (ch.tables || []).map(function (tb) {
+      var head = (tb.columns || []).map(function (cn) { return '<th>' + esc(cn) + '</th>'; }).join('');
+      var body = (tb.rows || []).map(function (row) {
+        return '<tr>' + row.map(function (cell) {
+          return '<td>' + esc(cell === null || cell === undefined ? '—' : cell) + '</td>';
+        }).join('') + '</tr>';
+      }).join('');
+      return '<div style="margin-top:12px"><div class="card-title" style="font-size:13px">' +
+        esc(tb.title) + '</div>' +
+        (body ? '<div class="table-scroll"><table class="data-table"><thead><tr>' + head +
+          '</tr></thead><tbody>' + body + '</tbody></table></div>'
+          : '<div class="hint">本月无符合条件的记录。</div>') +
+        (tb.note ? '<div class="hint" style="margin-top:4px">' + esc(tb.note) + '</div>' : '') + '</div>';
+    }).join('');
+    var narrs = (ch.narratives || []).map(function (n) {
+      return '<div style="border:1px dashed var(--line);border-radius:6px;padding:10px 12px;margin-top:10px">' +
+        '<div style="white-space:pre-wrap">' + esc(n.content) + '</div>' +
+        '<div class="hint" style="margin-top:6px">' + esc(citationText(n.citations)) +
+        '　生成角色：' + esc(n.sectionKey) + '</div>' +
+        '</div>';
+    }).join('');
+    var adjBtn = canEdit()
+      ? '<button class="btn btn-ghost btn-sm" ' + (detailLoading ? 'disabled' : '') +
+        ' onclick="Views.monthly.pickAdjust(\'' + esc(ch.key) + '\')">' +
+        (detailLoading ? '读取指标快照…' : '对本章指标提调整') + '</button>'
+      : '';
+    return '<div class="card"><div style="display:flex;justify-content:space-between;align-items:center">' +
+      '<div class="card-title">' + esc(ch.title) + '</div>' + adjBtn + '</div>' +
+      (items ? '<ul style="margin:0;padding-left:18px;line-height:1.9">' + items + '</ul>' : '') +
+      tables + narrs + '</div>';
+  }
+
+  function reportHtml() {
+    if (repLoading || generating) {
+      return '<div class="card"><div class="empty">正在读取/生成运行版本快照…</div></div>';
+    }
+    if (repErr) return '<div class="card"><div class="alert err">' + esc(repErr) + '</div></div>';
+    if (!report) return reportListHtml();
+    var adjusts = report.adjustments || [];
+    var adjHtml = adjusts.length
+      ? '<div class="card"><div class="card-title">人工补充与调整</div>' +
+        '<div class="table-scroll"><table class="data-table"><thead><tr><th>指标</th><th>维度</th>' +
+        '<th>方式</th><th>原始值</th><th>调整值</th><th>原因</th><th>依据</th><th>审核</th>' +
+        '<th>本版</th><th>操作</th>' +
+        '</tr></thead><tbody>' + adjusts.map(function (a) {
+          return '<tr><td>' + esc(a.metric_id) + '</td>' +
+            '<td style="font-size:12px">' + esc(a.dimension_json) + '</td>' +
+            '<td>' + esc(a.adjustment_mode) + '</td>' +
+            '<td style="font-size:12px">' + esc(a.before_json) + '</td>' +
+            '<td style="font-size:12px">' + esc(a.after_json) + '</td>' +
+            '<td>' + esc(a.reason) + '</td>' +
+            '<td style="font-size:12px">' + esc(a.basis || a.formula || '—') + '</td>' +
+            '<td>' + tag(ADJ_STATUS, a.review_status) + '</td>' +
+            '<td>' + (a.applied ? '本版生效' : '未生效') + '</td>' +
+            '<td>' + (a.review_status === 'pending' && canApprove()
+              ? '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.reviewAdjust(\'' + esc(a.id) + '\',\'confirm\')">' +
+                '批准</button> <button class="btn btn-ghost btn-sm" onclick="Views.monthly.reviewAdjust(\'' +
+                esc(a.id) + '\',\'reject\')">驳回</button>' : '—') + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>'
+      : '';
+    return reportMetaHtml() + reportActionsHtml() +
+      (report.chapters || []).map(chapterHtml).join('') + adjHtml + reportListHtml();
+  }
+
+
   function render() {
     initMonth();
     var p = pending();
     var total = p.work + p.materials + p.assets + p.events;
-    var actions = canEdit()
-      ? '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.addMaterial()">' + U.icon('plus') + '新增耗材</button>' +
-        '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.addAsset()">' + U.icon('plus') + '新增关键设备更换</button>' +
-        '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.addEvent()">' + U.icon('plus') + '新增专项事件</button>' +
-        '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.addCalendar()">' + U.icon('calendar') + '配置工作日历</button>'
-      : '<span class="hint">录入需「月报人工补充」权限</span>';
+    var actions = (canGenerate()
+      ? '<button class="btn btn-primary btn-sm" onclick="Views.monthly.generateReport()">' +
+        U.icon('refresh') + '生成新版月报</button>' : '') +
+      (canEdit()
+        ? '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.addMaterial()">' + U.icon('plus') + '新增耗材</button>' +
+          '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.addAsset()">' + U.icon('plus') + '新增关键设备更换</button>' +
+          '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.addEvent()">' + U.icon('plus') + '新增专项事件</button>' +
+          '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.addCalendar()">' + U.icon('calendar') + '配置工作日历</button>'
+        : '<span class="hint">录入需「月报人工补充」权限</span>');
 
     var head = '<div class="page-head"><div><div class="page-title">月报工作台</div>' +
-      '<div class="page-sub">数据完整性概览、待审核队列与人工补充录入；正式月报的生成与发布尚未开放</div></div>' +
+      '<div class="page-sub">数据完整性概览、待审核队列、人工补充录入，以及正式月报的生成、审核发布与导出</div></div>' +
       '<div class="head-actions">' + actions +
       '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.reload()">' + U.icon('refresh') + '刷新</button>' +
       '</div></div>';
@@ -596,12 +1010,14 @@
       '<button class="' + (tab === 'overview' ? 'on' : '') + '" onclick="Views.monthly.setTab(\'overview\')">数据完整性</button>' +
       '<button class="' + (tab === 'review' ? 'on' : '') + '" onclick="Views.monthly.setTab(\'review\')">待审核<span class="n">' + total + '</span></button>' +
       '<button class="' + (tab === 'records' ? 'on' : '') + '" onclick="Views.monthly.setTab(\'records\')">人工补充记录</button>' +
+      '<button class="' + (tab === 'report' ? 'on' : '') + '" onclick="Views.monthly.setTab(\'report\')">正式月报</button>' +
       '</div>';
 
     var body;
     if (loading) body = '<div class="card"><div class="empty">加载中…</div></div>';
     else if (errMsg) body = '<div class="card"><div class="alert err">' + esc(errMsg) + '</div></div>';
     else if (!overview) body = '<div class="card"><div class="empty">暂无数据</div></div>';
+    else if (tab === 'report') body = reportHtml();
     else body = tab === 'review' ? reviewHtml() : (tab === 'records' ? recordsHtml() : overviewHtml());
 
     return head + toolbar + tabs + body;
@@ -622,6 +1038,10 @@
     addMaterial: addMaterial, saveMaterial: saveMaterial,
     addAsset: addAsset, saveAsset: saveAsset,
     addEvent: addEvent, saveEvent: saveEvent, addSession: addSession, addItem: addItem,
-    addCalendar: addCalendar, saveCalendar: saveCalendar
+    addCalendar: addCalendar, saveCalendar: saveCalendar,
+    generateReport: generateReport, doGenerate: doGenerate, loadReport: loadReport,
+    setStatus: setStatus, doSetStatus: doSetStatus, exportReport: exportReport,
+    pickAdjust: pickAdjust, doAdjust: doAdjust,
+    reviewAdjust: reviewAdjust, doReviewAdjust: doReviewAdjust
   };
 })();

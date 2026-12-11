@@ -536,6 +536,9 @@ COLUMN_UPGRADES = (
         ('site_type', 'site_type TEXT'),
         ('source_batch_id', 'source_batch_id TEXT'),
         ('exclusion_reason', 'exclusion_reason TEXT'),
+        # 旧库快照可能没有这两列，补齐后 migrate / OPS-004 才能稳定读取
+        ('building', 'building TEXT NOT NULL DEFAULT ""'),
+        ('auto', 'auto INTEGER NOT NULL DEFAULT 0'),
     )),
     ('part_usage_mart', (
         ('material_usage_id', 'material_usage_id TEXT'),
@@ -1312,9 +1315,13 @@ def _migrate_materials(c, mappings, batch_id, actor, stats, keywords=None):
 
 
 def relink_mart(conn):
-    """把规范化表的判定结果投影回 mart 表的新增字段（只写新增字段，不动旧字段）。"""
+    """把规范化表的判定结果投影回 mart 表的新增字段（只写新增字段，不动旧字段）。
+
+    旧库快照可能整体缺少某个 mart 表（尚未同步过），缺表时跳过该投影，不中断迁移。
+    """
     c = conn.cursor()
-    c.execute("""UPDATE tickets_mart SET
+    if _table_exists(c, 'tickets_mart'):
+        c.execute("""UPDATE tickets_mart SET
         work_record_id = (SELECT w.id FROM work_records w WHERE w.legacy_ticket_no = tickets_mart.id),
         work_type = (SELECT w.work_type FROM work_records w WHERE w.legacy_ticket_no = tickets_mart.id),
         work_date = (SELECT w.work_date FROM work_records w WHERE w.legacy_ticket_no = tickets_mart.id),
@@ -1331,7 +1338,8 @@ def relink_mart(conn):
         major_incident = (SELECT w.major_incident FROM work_records w WHERE w.legacy_ticket_no = tickets_mart.id),
         impact_evidence_json = (SELECT w.impact_evidence_json FROM work_records w WHERE w.legacy_ticket_no = tickets_mart.id)
         WHERE EXISTS (SELECT 1 FROM work_records w WHERE w.legacy_ticket_no = tickets_mart.id)""")
-    c.execute("""UPDATE patrols_mart SET
+    if _table_exists(c, 'patrols_mart'):
+        c.execute("""UPDATE patrols_mart SET
         work_record_id = (SELECT w.id FROM work_records w WHERE w.patrol_task_id = patrols_mart.id),
         actual_work = (SELECT w.actual_work FROM work_records w WHERE w.patrol_task_id = patrols_mart.id),
         site_type = (SELECT w.site_type FROM work_records w WHERE w.patrol_task_id = patrols_mart.id),
@@ -1339,22 +1347,23 @@ def relink_mart(conn):
         exclusion_reason = (SELECT w.exclusion_reason FROM work_records w WHERE w.patrol_task_id = patrols_mart.id)
         WHERE EXISTS (SELECT 1 FROM work_records w WHERE w.patrol_task_id = patrols_mart.id)""")
     # 耗材投影：id 由配件明细主键派生，SQL 无法复算哈希，这里逐行回填
-    for r in c.execute('SELECT id FROM part_usage_mart').fetchall():
-        pid = str(r['id'] or '')
-        mu_id = _hash_id('MU-', 'legacy', pid)
-        mu = c.execute('SELECT material_category, quantity_type, quantity_min, quantity_max, '
-                       'report_unit, conversion_factor, evidence_json, status FROM material_usages '
-                       'WHERE id=?', (mu_id,)).fetchone()
-        if not mu:
-            c.execute('UPDATE part_usage_mart SET material_usage_id=NULL, status=? WHERE id=?',
-                      ('pending', pid))
-            continue
-        c.execute('UPDATE part_usage_mart SET material_usage_id=?, material_category=?, '
-                  'quantity_type=?, quantity_min=?, quantity_max=?, report_unit=?, '
-                  'conversion_factor=?, evidence_json=?, status=? WHERE id=?',
-                  (mu_id, mu['material_category'], mu['quantity_type'], mu['quantity_min'],
-                   mu['quantity_max'], mu['report_unit'], mu['conversion_factor'],
-                   mu['evidence_json'], mu['status'], pid))
+    if _table_exists(c, 'part_usage_mart'):
+        for r in c.execute('SELECT id FROM part_usage_mart').fetchall():
+            pid = str(r['id'] or '')
+            mu_id = _hash_id('MU-', 'legacy', pid)
+            mu = c.execute('SELECT material_category, quantity_type, quantity_min, quantity_max, '
+                           'report_unit, conversion_factor, evidence_json, status FROM material_usages '
+                           'WHERE id=?', (mu_id,)).fetchone()
+            if not mu:
+                c.execute('UPDATE part_usage_mart SET material_usage_id=NULL, status=? WHERE id=?',
+                          ('pending', pid))
+                continue
+            c.execute('UPDATE part_usage_mart SET material_usage_id=?, material_category=?, '
+                      'quantity_type=?, quantity_min=?, quantity_max=?, report_unit=?, '
+                      'conversion_factor=?, evidence_json=?, status=? WHERE id=?',
+                      (mu_id, mu['material_category'], mu['quantity_type'], mu['quantity_min'],
+                       mu['quantity_max'], mu['report_unit'], mu['conversion_factor'],
+                       mu['evidence_json'], mu['status'], pid))
     return True
 
 
@@ -1370,38 +1379,49 @@ def migrate(conn, state_obj=None, actor='system'):
     stats = {'caliberVersion': CALIBER_VERSION, 'schemaVersion': SCHEMA_VERSION,
              'migratedAt': now_iso(), 'actor': actor}
 
-    _batch_start(c, 'LEGACY-PATROLS-V1', 'table', 'patrols_mart',
-                 [r[0] for r in c.execute('SELECT id FROM patrols_mart')], actor, '历史巡视任务迁移')
-    _batch_start(c, 'LEGACY-TICKETS-V1', 'table', 'tickets_mart',
-                 [r[0] for r in c.execute('SELECT id FROM tickets_mart')], actor, '历史工单迁移')
-    _batch_start(c, 'LEGACY-SCHEDULE-V1', 'table', 'schedule_days',
-                 [r[0] for r in c.execute('SELECT date FROM schedule_days')], actor, '历史排课迁移')
-    _batch_start(c, 'LEGACY-PARTS-V1', 'table', 'part_usage_mart',
-                 [r[0] for r in c.execute('SELECT id FROM part_usage_mart')], actor, '历史配件迁移')
+    legacy_sources = (('LEGACY-PATROLS-V1', 'patrols_mart', 'id', '历史巡视任务迁移'),
+                      ('LEGACY-TICKETS-V1', 'tickets_mart', 'id', '历史工单迁移'),
+                      ('LEGACY-SCHEDULE-V1', 'schedule_days', 'date', '历史排课迁移'),
+                      ('LEGACY-PARTS-V1', 'part_usage_mart', 'id', '历史配件迁移'))
+    has_table = {}
+    for batch_id, table, key, label in legacy_sources:
+        has_table[table] = _table_exists(c, table)
+        if not has_table[table]:
+            # 旧库快照可能从未同步过该 mart：跳过对应迁移步骤并在统计中说明
+            stats['skippedMissingMart'] = (stats.get('skippedMissingMart') or []) + [table]
+            continue
+        _batch_start(c, batch_id, 'table', table,
+                     [r[0] for r in c.execute('SELECT %s FROM %s' % (key, table))], actor, label)
 
-    if _batch_missing(c, 'LEGACY-PATROLS-V1'):
-        task_records = _migrate_patrol_tasks(c, mappings, 'LEGACY-PATROLS-V1', actor, stats)
-    else:
-        task_records = _load_task_records(c)
-        stats['patrolTasks'] = {'total': len(task_records), 'reused': True}
-    _migrate_tickets(c, mappings, fault_map, task_records, 'LEGACY-TICKETS-V1', actor, stats,
-                     _ticket_uid_map(state_obj), task_index)
-    _migrate_schedule(c, mappings, 'LEGACY-SCHEDULE-V1', actor, stats)
-    _migrate_materials(c, mappings, 'LEGACY-PARTS-V1', actor, stats, keywords)
+    task_records = {}
+    if has_table['patrols_mart']:
+        if _batch_missing(c, 'LEGACY-PATROLS-V1'):
+            task_records = _migrate_patrol_tasks(c, mappings, 'LEGACY-PATROLS-V1', actor, stats)
+        else:
+            task_records = _load_task_records(c)
+            stats['patrolTasks'] = {'total': len(task_records), 'reused': True}
+    if has_table['tickets_mart']:
+        _migrate_tickets(c, mappings, fault_map, task_records, 'LEGACY-TICKETS-V1', actor, stats,
+                         _ticket_uid_map(state_obj), task_index)
+    if has_table['schedule_days']:
+        _migrate_schedule(c, mappings, 'LEGACY-SCHEDULE-V1', actor, stats)
+    if has_table['part_usage_mart']:
+        _migrate_materials(c, mappings, 'LEGACY-PARTS-V1', actor, stats, keywords)
 
     ranges = {
-        'LEGACY-PATROLS-V1': ('SELECT MIN(date), MAX(date) FROM patrols_mart'),
-        'LEGACY-TICKETS-V1': ('SELECT MIN(substr(created_at,1,10)), MAX(substr(created_at,1,10)) '
+        'LEGACY-PATROLS-V1': ('patrols_mart', 'SELECT MIN(date), MAX(date) FROM patrols_mart'),
+        'LEGACY-TICKETS-V1': ('tickets_mart',
+                              'SELECT MIN(substr(created_at,1,10)), MAX(substr(created_at,1,10)) '
                               'FROM tickets_mart'),
-        'LEGACY-SCHEDULE-V1': ('SELECT MIN(date), MAX(date) FROM schedule_days'),
-        'LEGACY-PARTS-V1': ('SELECT MIN(date), MAX(date) FROM part_usage_mart'),
+        'LEGACY-SCHEDULE-V1': ('schedule_days', 'SELECT MIN(date), MAX(date) FROM schedule_days'),
+        'LEGACY-PARTS-V1': ('part_usage_mart', 'SELECT MIN(date), MAX(date) FROM part_usage_mart'),
     }
     counts = _batch_counts(c)
     for batch_id, cts in counts.items():
         min_date = max_date = None
-        sql = ranges.get(batch_id)
-        if sql:
-            row = c.execute(sql).fetchone()
+        entry = ranges.get(batch_id)
+        if entry and has_table.get(entry[0], True):
+            row = c.execute(entry[1]).fetchone()
             min_date, max_date = (row[0], row[1]) if row else (None, None)
         _batch_finish(c, batch_id, cts, min_date, max_date)
     relink_mart(conn)
@@ -1431,9 +1451,18 @@ def _load_task_records(c):
 
 
 def _load_task_index(c):
-    """全部巡视任务（含未完成），用于识别「有日志但任务未完成」的冲突。"""
+    """全部巡视任务（含未完成），用于识别「有日志但任务未完成」的冲突。
+
+    旧库快照可能缺 auto / log_no 列，缺列时按默认值读取，不中断迁移。
+    """
+    cols = set(_table_cols(c, 'patrols_mart'))
+    if not cols:
+        return {}
+    select = ['id', 'status',
+              'auto' if 'auto' in cols else '0 AS auto',
+              'log_no' if 'log_no' in cols else "'' AS log_no"]
     out = {}
-    for r in c.execute('SELECT id, status, auto, log_no FROM patrols_mart').fetchall():
+    for r in c.execute('SELECT %s FROM patrols_mart' % ', '.join(select)).fetchall():
         out[str(r['id'] or '')] = {'status': str(r['status'] or ''),
                                    'auto': int(r['auto'] or 0),
                                    'log_no': str(r['log_no'] or '')}

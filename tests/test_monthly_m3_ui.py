@@ -188,8 +188,9 @@ def main():
             check('U3 概览显示口径版本', 'monthly-v2' in pg.content())
             check('U4 概览含排课缺失提示（未导入不按 0 计）',
                   '未导入按缺失计' in pg.content())
-            check('U5 三个标签页齐全',
-                  pg.locator('.tabs button').count() == 3)
+            check('U5 四个标签页齐全（含正式月报）',
+                  pg.locator('.tabs button').count() == 4,
+                  pg.locator('.tabs button').all_inner_texts())
 
             # ---------- U6 待审核队列 ----------
             pg.locator('.tabs button:has-text("待审核")').click()
