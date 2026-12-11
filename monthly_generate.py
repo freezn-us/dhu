@@ -552,7 +552,10 @@ def run_detail(conn, run_id):
 EXPORT_MIME = {'md': ('text/markdown; charset=utf-8', 'md'),
               'html': ('text/html; charset=utf-8', 'html'),
               'csv': ('text/csv; charset=utf-8', 'csv'),
-              'evidence': ('text/markdown; charset=utf-8', 'evidence.md')}
+              'evidence': ('text/markdown; charset=utf-8', 'evidence.md'),
+              'pdf': ('application/pdf', 'pdf'),
+              'docx': ('application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                       'docx')}
 
 
 def render_export(conn, run_id, fmt):
@@ -572,13 +575,24 @@ def render_export(conn, run_id, fmt):
         body = EXP.render_evidence_md(conn, run_id)
     else:
         doc = DOC.build_document(conn, run_id)
-        body = EXP.render_html(doc) if fmt == 'html' else EXP.render_markdown(doc)
+        if fmt == 'html':
+            body = EXP.render_html(doc)
+        elif fmt == 'pdf':
+            body = EXP.render_pdf(doc)
+        elif fmt == 'docx':
+            body = EXP.render_docx(doc)
+        else:
+            body = EXP.render_markdown(doc)
     mime, suffix = EXPORT_MIME[fmt]
-    name = urllib.parse.quote('%s 月报 %s · %s.%s' % (run['month'], run_id,
-                                                     EXP.STATUS_LABEL.get(run['status'],
-                                                                          run['status']), suffix))
-    return Response(body.encode('utf-8'), mimetype=mime, headers={
-        'Content-Disposition': "attachment; filename*=UTF-8''%s" % name,
+    if fmt in ('pdf', 'docx'):
+        name = '%s 月报 %s.%s' % (run['month'], run_id, suffix)
+    else:
+        name = '%s 月报 %s · %s.%s' % (run['month'], run_id,
+                                       EXP.STATUS_LABEL.get(run['status'],
+                                                            run['status']), suffix)
+    data = body if isinstance(body, bytes) else body.encode('utf-8')
+    return Response(data, mimetype=mime, headers={
+        'Content-Disposition': "attachment; filename*=UTF-8''%s" % urllib.parse.quote(name),
         'X-Run-Id': run_id, 'X-Report-Status': run['status']})
 
 

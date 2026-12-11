@@ -5,6 +5,7 @@
 使用临时数据库与试用授权，不触碰生产库、生产授权与任何生产凭据。
 """
 import datetime
+import io
 import json
 import os
 import socket
@@ -331,20 +332,41 @@ def main():
 
         # ---------- 导出 ----------
         pg_exp = open_as('exporter')
-        check('V24 导出账号可见四种导出',
+        check('V24 导出账号可见六种导出',
               all(pg_exp.locator('button:has-text("%s")' % t).count() >= 1 for t in
-                  ('导出 Markdown', '导出 HTML', '导出指标 CSV', '导出证据包')))
+                  ('导出 PDF', '导出 Word', '导出 Markdown', '导出 HTML', '导出指标 CSV',
+                   '导出证据包')))
         downloads = {}
-        for label, key in (('导出 Markdown', 'md'), ('导出 HTML', 'html'),
-                           ('导出指标 CSV', 'csv'), ('导出证据包', 'evidence')):
-            with pg_exp.expect_download(timeout=30000) as info:
+        for label, key in (('导出 PDF', 'pdf'), ('导出 Word', 'docx'), ('导出 Markdown', 'md'),
+                           ('导出 HTML', 'html'), ('导出指标 CSV', 'csv'), ('导出证据包', 'evidence')):
+            with pg_exp.expect_download(timeout=60000) as info:
                 pg_exp.locator('button:has-text("%s")' % label).first.click()
             dl = info.value
             path = os.path.join(TMP_DIR, 'dl_' + key + '_' + dl.suggested_filename)
             dl.save_as(path)
             downloads[key] = path
             pg_exp.wait_for_timeout(500)
-        check('V25 四种导出均触发下载', len(downloads) == 4, list(downloads))
+        check('V25 六种导出均触发下载', len(downloads) == 6, list(downloads))
+        pdf_bytes = open(downloads['pdf'], 'rb').read()
+        docx_bytes = open(downloads['docx'], 'rb').read()
+        check('V25b PDF 为真实 PDF 且文件名不带状态',
+              pdf_bytes[:5] == b'%PDF-' and '已发布' not in os.path.basename(downloads['pdf']),
+              os.path.basename(downloads['pdf']))
+        check('V25c Word 为真实 docx 且文件名不带状态',
+              docx_bytes[:2] == b'PK' and '已发布' not in os.path.basename(downloads['docx']),
+              os.path.basename(downloads['docx']))
+        import pymupdf
+        pdf_doc = pymupdf.open(stream=pdf_bytes, filetype='pdf')
+        pdf_text = '\n'.join(p.get_text() for p in pdf_doc)
+        check('V25d PDF 含七章、页码与已发布状态',
+              all(t in pdf_text for t in titles) and '第 1 页 / 共' in pdf_text
+              and '状态：已发布' in pdf_text, pdf_text[:160])
+        from docx import Document as _Docx
+        dx = _Docx(io.BytesIO(docx_bytes))
+        docx_text = '\n'.join([p.text for p in dx.paragraphs] +
+                              [c.text for t in dx.tables for r in t.rows for c in r.cells])
+        check('V25e Word 含七章与运行版本',
+              all(t in docx_text for t in titles) and run_id in docx_text, docx_text[:160])
         md = open(downloads['md'], encoding='utf-8').read()
         html = open(downloads['html'], encoding='utf-8').read()
         csvt = open(downloads['csv'], encoding='utf-8').read()
@@ -362,7 +384,9 @@ def main():
         check('V30 证据包导出列出来源记录',
               '月报证据包' in ev and ('material_usages' in ev or 'schedule_' in ev), ev[:160])
         leaked = [k for k in ('license', 'License', '授权指纹', '模型名称', 'system prompt',
-                              'INTERNAL_PROMPT') if k in md or k in html or k in csvt or k in ev]
+                              'INTERNAL_PROMPT')
+                  if k in md or k in html or k in csvt or k in ev
+                  or k in pdf_text or k in docx_text]
         check('V31 导出不含授权 / 模型 / 内部提示', not leaked, leaked)
 
         # ---------- 指标调整：申请 → 审核 → 重新生成生效 ----------

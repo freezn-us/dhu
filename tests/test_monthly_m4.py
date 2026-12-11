@@ -78,6 +78,49 @@ def req_raw(path, token):
         return e.code, e.read().decode('utf-8', 'replace'), {}
 
 
+def req_bin(path, token):
+    r = urllib.request.Request('http://127.0.0.1:%d%s' % (PORT, path),
+                               headers={'Authorization': 'Bearer ' + token})
+    try:
+        resp = urllib.request.urlopen(r, timeout=180)
+        return resp.getcode(), resp.read(), dict(resp.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), {}
+
+
+def _pdf_text(data):
+    import pymupdf
+    d = pymupdf.open(stream=data, filetype='pdf')
+    text = '\n'.join(p.get_text() for p in d)
+    big = []
+    for page in d:
+        for blk in page.get_text('dict')['blocks']:
+            for line in blk.get('lines', []):
+                for sp in line['spans']:
+                    if sp['size'] > 50:
+                        big.append(sp['text'].strip())
+    return text, big
+
+
+def _docx_text(data):
+    import io as _io
+    from docx import Document
+    d = Document(_io.BytesIO(data))
+    parts = [p.text for p in d.paragraphs]
+    for t in d.tables:
+        for row in t.rows:
+            parts += [c.text for c in row.cells]
+    return '\n'.join(parts)
+
+
+def _docx_header(data):
+    import io as _io
+    import zipfile
+    with zipfile.ZipFile(_io.BytesIO(data)) as z:
+        names = [n for n in z.namelist() if n.startswith('word/header')]
+        return ''.join(z.read(n).decode('utf-8') for n in names)
+
+
 def post_files(path, files, token, extra=None):
     boundary = '----dhu' + uuid.uuid4().hex
     chunks = []
@@ -422,12 +465,51 @@ def api_flow_test():
         check('证据包导出列出来源记录',
               code == 200 and '月报证据包' in body and 'material_usages' in body
               and 'schedule_coverage' in body, (code, len(body), body[:200]))
-        code, body, _ = req_raw('/api/report/monthly/report/%s/export?format=pdf' % run2,
+        code, doc2 = req('/api/report/monthly/report/%s' % run2, tokens['exporter'])
+        ch_titles = [c['title'] for c in (doc2.get('report') or {}).get('chapters', [])]
+        leak_keys = ('license', 'License', '模型名称', 'system prompt', 'INTERNAL_PROMPT')
+
+        code, pdf_pub, _ = req_bin('/api/report/monthly/report/%s/export?format=pdf' % run2,
+                                   tokens['exporter'])
+        check('PDF 导出可用', code == 200 and pdf_pub[:5] == b'%PDF-', (code, len(pdf_pub)))
+        ptext, big = _pdf_text(pdf_pub)
+        miss_titles = [t for t in ch_titles if t not in ptext]
+        check('PDF 含七章、版本信息、页码与已发布状态',
+              not miss_titles and run2 in ptext and '第 1 页 / 共' in ptext
+              and '状态：已发布' in ptext,
+              {'缺章节': miss_titles, '版本': run2 in ptext,
+               '页码': '第 1 页 / 共' in ptext, '状态': '状态：已发布' in ptext})
+        check('已发布 PDF 不带草稿水印', big == [], big)
+        check('PDF 不含授权/模型/内部提示',
+              not any(k in ptext for k in leak_keys), '')
+
+        code, dx_pub, _ = req_bin('/api/report/monthly/report/%s/export?format=docx' % run2,
+                                  tokens['exporter'])
+        check('Word 导出可用', code == 200 and dx_pub[:2] == b'PK', (code, len(dx_pub)))
+        dtext = _docx_text(dx_pub)
+        check('Word 含七章与版本信息',
+              all(t in dtext for t in ch_titles) and run2 in dtext, dtext[:200])
+        check('Word 不含授权/模型/内部提示',
+              not any(k in dtext for k in leak_keys), '')
+        check('已发布 Word 不带草稿水印',
+              'PowerPlusWaterMarkObject' not in _docx_header(dx_pub), '')
+
+        code, body, _ = req_raw('/api/report/monthly/report/%s/export?format=xlsx' % run2,
                                 tokens['exporter'])
         check('未知导出格式被拒绝', code == 400, code)
         code, r = req('/api/report/monthly/report/%s/status' % run2, admin,
                       {'action': 'reopen', 'note': '需要补充'})
         check('已发布版本可退回草稿', code == 200 and r['run']['status'] == 'draft', r)
+
+        code, pdf_draft, _ = req_bin('/api/report/monthly/report/%s/export?format=pdf' % run2,
+                                     tokens['exporter'])
+        _, big = _pdf_text(pdf_draft)
+        check('未发布 PDF 打草稿水印', code == 200 and '草稿' in big, big)
+        code, dx_draft, _ = req_bin('/api/report/monthly/report/%s/export?format=docx' % run2,
+                                    tokens['exporter'])
+        hdr = _docx_header(dx_draft)
+        check('未发布 Word 打草稿水印',
+              code == 200 and 'PowerPlusWaterMarkObject' in hdr and '草稿' in hdr, hdr[:120])
         code, r = req('/api/report/monthly/report/RRNOPE/status', admin, {'action': 'submit'})
         check('不存在的运行版本返回 404', code == 404, r)
 

@@ -866,7 +866,9 @@
       }
     }
     if (canExport()) {
-      btns.push('<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'md\')">导出 Markdown</button>' +
+      btns.push('<button class="btn btn-primary btn-sm" onclick="Views.monthly.exportReport(\'pdf\')">导出 PDF</button>' +
+        '<button class="btn btn-primary btn-sm" onclick="Views.monthly.exportReport(\'docx\')">导出 Word</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'md\')">导出 Markdown</button>' +
         '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'html\')">导出 HTML</button>' +
         '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'csv\')">导出指标 CSV</button>' +
         '<button class="btn btn-ghost btn-sm" onclick="Views.monthly.exportReport(\'evidence\')">导出证据包</button>');
