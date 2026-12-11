@@ -7,6 +7,7 @@
   var tab = 'overview';
   var overview = null, manual = null;
   var loading = false, loaded = false, seq = 0, errMsg = '';
+  var migrating = false, migrateErr = '';
   var evSessions = [], evItems = [];
 
   var SITE = { media: '多媒体教室', lab: '机房', unallocated: '其他区域' };
@@ -31,6 +32,7 @@
 
   function canEdit() { return S.hasPermission('monthly_report_edit'); }
   function canApprove() { return S.hasPermission('monthly_report_approve'); }
+  function canMigrate() { return S.isAdmin(); }
 
   function initMonth() {
     if (month) return;
@@ -120,13 +122,26 @@
       '<div class="sub">影响绝对结论的表述口径</div></div>' +
       '</div>';
 
-    var meta = '<div class="card"><div class="card-head"><h3>' + U.icon('file') + '口径与迁移</h3></div>' +
+    var mig = rd.migration;
+    var migStats = (mig && mig.stats) || {};
+    var migBtn = migrating
+      ? '<button class="btn btn-primary btn-sm" disabled>' + U.icon('refresh') + '迁移执行中…</button>'
+      : '<button class="btn ' + (mig ? 'btn-ghost' : 'btn-primary') + ' btn-sm" onclick="Views.monthly.runMigration()">' +
+        U.icon('refresh') + (mig ? '重新执行数据迁移' : '执行数据迁移') + '</button>';
+    var migrateBar = canMigrate()
+      ? migBtn + '<span class="hint">幂等执行，不删除、不改写原始数据</span>'
+      : '<span class="hint">' + (mig ? '数据迁移已由管理员执行' : '尚未执行数据迁移，需管理员在此页面执行') + '</span>';
+
+    var meta = '<div class="card"><div class="card-head"><h3>' + U.icon('file') + '口径与迁移</h3>' +
+      '<div class="head-actions" style="margin-left:auto">' + migrateBar + '</div></div>' +
       '<div class="stat-line">' +
       '<span>口径版本：<b>' + esc(overview.caliberVersion) + '</b></span>' +
       '<span>模板版本：<b>' + esc(overview.templateVersion) + '</b></span>' +
       '<span>结构版本：<b>' + esc(overview.schemaVersion) + '</b></span>' +
-      '<span>迁移：<b>' + (rd.migration ? esc(rd.migration.at) : '尚未执行（需运行 --migrate-monthly）') + '</b></span>' +
+      '<span>迁移：<b>' + (mig ? esc(mig.at) + ' · ' + esc(migStats.actor || '系统') : '尚未执行') + '</b></span>' +
       '</div>' +
+      (migrateErr ? '<div class="alert err">' + esc(migrateErr) + '</div>' : '') +
+      (mig ? '' : '<div class="alert warn">历史工单、巡视、排课与配件明细尚未回填到规范化表，本页与后续月报都会缺少数据。请管理员点击上方「执行数据迁移」。</div>') +
       '<div class="hint">工作记录与派生数据只来自规范化表；缺失、未映射和冲突一律以状态表达，不会被当作 0 计入。</div></div>';
 
     var statusRows = Object.keys(mr.byStatus || {}).map(function (k) {
@@ -524,6 +539,35 @@
     }).catch(function (e) { U.toast(e.message || '保存失败', 'err'); });
   }
 
+  // ---------- 历史数据迁移 ----------
+  function runMigration() {
+    var already = !!(overview && (overview.readiness || {}).migration);
+    U.confirm(already ? '重新执行数据迁移' : '执行月报数据迁移',
+      '把历史工单、巡视任务、排课与配件明细回填到月报规范化层。<br>' +
+      '· 幂等，可重复执行；已迁移过的批次不会重复写入<br>' +
+      '· 只新增规范化数据，不删除、不改写原始记录<br>' +
+      '· 数据量大时可能需要几分钟，期间页面会显示「迁移执行中」，请勿重复点击' +
+      (already ? '<br>· 上次迁移：' + esc(overview.readiness.migration.at) : ''),
+      doMigrate, '开始迁移');
+  }
+
+  function doMigrate() {
+    migrating = true;
+    migrateErr = '';
+    App.render();
+    S.monthlyMigrate().then(function (res) {
+      migrating = false;
+      var st = (res && res.stats) || {};
+      U.toast('数据迁移完成' + (st.migratedAt ? '（' + st.migratedAt.slice(0, 19).replace('T', ' ') + '）' : ''), 'ok');
+      load();
+    }).catch(function (e) {
+      migrating = false;
+      migrateErr = e.message || '迁移失败';
+      U.toast(migrateErr, 'err');
+      App.render();
+    });
+  }
+
   // ---------- 渲染 ----------
   function render() {
     initMonth();
@@ -574,6 +618,7 @@
     render: render, afterRender: afterRender,
     reload: reload, setMonth: setMonth, setTab: setTab,
     review: review, confirmReject: confirmReject,
+    runMigration: runMigration,
     addMaterial: addMaterial, saveMaterial: saveMaterial,
     addAsset: addAsset, saveAsset: saveAsset,
     addEvent: addEvent, saveEvent: saveEvent, addSession: addSession, addItem: addItem,

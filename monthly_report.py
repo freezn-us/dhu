@@ -15,6 +15,7 @@
 import hashlib
 import json
 import re
+import threading
 import time
 import uuid
 
@@ -22,6 +23,8 @@ CALIBER_VERSION = 'monthly-v2'
 TEMPLATE_VERSION = 'monthly-template-v1'
 SCHEMA_VERSION = 1
 MIGRATION_KEY = 'monthly_backfill_v2'
+# 迁移会长时间占用写事务，界面触发时用进程内锁挡住并发重复执行
+_MIGRATE_LOCK = threading.Lock()
 # 排课解析器当前没有版本常量；历史数据按导入时的解析器标记为 legacy，
 # 后续解析器升级时由导入流程写入真实版本号。
 LEGACY_PARSER_VERSION = 'schedule-parser-legacy'
@@ -1832,7 +1835,7 @@ def list_manual(conn, month=None):
     return out
 
 
-def create_blueprint(get_db, require_auth, require_perm, audit_write=None):
+def create_blueprint(get_db, require_auth, require_perm, audit_write=None, require_admin=None):
     """注册 /api/report/monthly 只读接口。依赖由 server.py 注入，避免循环导入。"""
     from flask import Blueprint, jsonify, request
 
@@ -1967,5 +1970,30 @@ def create_blueprint(get_db, require_auth, require_perm, audit_write=None):
             audit_write(user, '月报', '人工审核', '%s:%s' % (target, row_id),
                         '%s；%s' % (data.get('action'), str(data.get('note') or '')))
         return jsonify({'ok': True, 'record': row})
+
+    if require_admin:
+        @bp.route('/migrate', methods=['POST'])
+        @require_admin
+        def monthly_migrate(admin):
+            """界面触发历史数据迁移：幂等，不删除、不改写原始数据。"""
+            if not _MIGRATE_LOCK.acquire(blocking=False):
+                return jsonify({'error': '迁移正在执行，请等本次完成后重试'}), 409
+            conn = get_db()
+            try:
+                try:
+                    row = conn.execute('SELECT json FROM state WHERE id = 1').fetchone()
+                    state_obj = json.loads(row['json']) if row and row['json'] else {}
+                    stats = migrate(conn, state_obj, actor=admin)
+                    conn.commit()
+                except Exception as e:
+                    conn.rollback()
+                    return jsonify({'error': '迁移失败：%s' % e}), 500
+            finally:
+                conn.close()
+                _MIGRATE_LOCK.release()
+            if audit_write:
+                audit_write(admin, '月报', '执行数据迁移', CALIBER_VERSION,
+                            json.dumps(stats, ensure_ascii=False)[:1000])
+            return jsonify({'ok': True, 'stats': stats})
 
     return bp

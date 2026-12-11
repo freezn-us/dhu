@@ -1650,7 +1650,7 @@ def api_schedule_import(user):
                 conn, [i['date'] for i in imported], actor=user,
                 parser_version=getattr(schedule_parser, 'PARSER_VERSION', None))
         except Exception as e:
-            # 原始排课数据已落库，规范化失败只告警，可用 --migrate-monthly 重跑补齐
+            # 原始排课数据已落库，规范化失败只告警，可在「月报工作台」页重新执行数据迁移补齐
             lineage_error = str(e)
             log.warning('排课规范化落库失败：%s', e)
         conn.commit()
@@ -4072,7 +4072,7 @@ try:
     import monthly_report
     app.register_blueprint(monthly_report.create_blueprint(
         get_db=get_db, require_auth=require_auth, require_perm=require_perm,
-        audit_write=audit_write))
+        audit_write=audit_write, require_admin=require_admin))
 except Exception as e:  # 模块缺失或注册失败不应影响既有业务
     log.warning('月报模块注册失败：%s', e)
 

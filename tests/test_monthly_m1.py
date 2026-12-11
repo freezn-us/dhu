@@ -338,6 +338,24 @@ def main():
         check('未生成的运行版本返回 404 而不是伪造数据', code == 404, r)
         code, r = api('/api/report/monthly')
         check('未登录访问被拒绝', code == 401, r)
+
+        # ---------- 界面触发的数据迁移入口 ----------
+        code, r = api('/api/report/monthly/migrate', {})
+        check('未登录执行迁移被拒绝', code == 401, r)
+        total_before = api('/api/report/monthly?month=2026-11', token=ADMIN)[1][
+            'readiness']['workRecords']['total']
+        code, r = api('/api/report/monthly/migrate', {}, token=ADMIN)
+        check('管理员可在界面触发迁移并拿到统计',
+              code == 200 and r.get('ok')
+              and r.get('stats', {}).get('caliberVersion') == 'monthly-v2', r)
+        total_after = api('/api/report/monthly?month=2026-11', token=ADMIN)[1][
+            'readiness']['workRecords']['total']
+        check('界面迁移与命令行迁移结果一致（记录数不变）',
+              total_after == total_before, (total_before, total_after))
+        code, r = api('/api/report/monthly?month=2026-11', token=ADMIN)
+        mig = r['readiness']['migration'] or {}
+        check('迁移留痕写入执行人与时间',
+              mig.get('stats', {}).get('actor') == 'admin' and bool(mig.get('at')), mig)
     finally:
         stop_server(proc)
 

@@ -93,6 +93,18 @@ def status_of(table, row_id):
         con.close()
 
 
+MIG_KEY = 'monthly_backfill_v2'
+
+
+def meta_of(key):
+    con = sqlite3.connect(DB)
+    try:
+        row = con.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
+        return row[0] if row else None
+    finally:
+        con.close()
+
+
 def main():
     proc = start_server()
     try:
@@ -275,9 +287,38 @@ def main():
                   pg.locator('#crumb').inner_text())
             ctx.close()
 
+            # ---------- 界面触发数据迁移（替代命令行 --migrate-monthly）----------
+            ctx, pg = open_as(tokens['editor'], 'editor')
+            check('U22 非管理员看不到迁移按钮',
+                  pg.locator('button:has-text("执行数据迁移")').count() == 0)
+            check('U23 非管理员看到需管理员执行的提示',
+                  '需管理员' in pg.content())
+            ctx.close()
+            code, r = req('/api/report/monthly/migrate', tokens['editor'], {})
+            check('U24 非管理员调用迁移接口被拒', code == 403, r)
+
+            ctx, pg = open_as(admin, 'admin')
+            check('U25 管理员可见迁移入口',
+                  pg.locator('button:has-text("执行数据迁移")').count() == 1)
+            mig_card = pg.locator('.card', has_text='口径与迁移').first.inner_text()
+            check('U26 未迁移时给出缺失提醒',
+                  '尚未回填' in mig_card and '尚未执行' in mig_card, mig_card[:200])
+            pg.locator('button:has-text("执行数据迁移")').click()
+            pg.wait_for_timeout(300)
+            check('U27 迁移前有确认弹窗', pg.locator('#confirm-ok').count() == 1)
+            pg.locator('#confirm-ok').click()
+            pg.wait_for_timeout(2500)
+            check('U28 迁移留痕写入 state_meta',
+                  meta_of(MIG_KEY) is not None, meta_of(MIG_KEY))
+            mig_card = pg.locator('.card', has_text='口径与迁移').first.inner_text()
+            check('U29 界面显示迁移已完成',
+                  pg.locator('button:has-text("重新执行数据迁移")').count() == 1
+                  and '尚未执行' not in mig_card, mig_card[:200])
+            ctx.close()
+
             b.close()
 
-        check('U22 页面无脚本错误', not errors, errors[:3])
+        check('U30 页面无脚本错误', not errors, errors[:3])
     finally:
         stop_server(proc)
 

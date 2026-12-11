@@ -4177,6 +4177,8 @@
   function monthlyReview(target, id, action, note) {
     return apiPost('report/monthly/review', { target: target, id: id, action: action, note: note || '' });
   }
+  // 历史数据迁移：仅管理员，界面触发替代命令行 --migrate-monthly
+  function monthlyMigrate() { return apiPost('report/monthly/migrate', {}); }
 
   // ---------- 演示数据 / 清空 ----------
   function resetDemo() {
@@ -4268,7 +4270,7 @@
     monthlyOverview: monthlyOverview, monthlySources: monthlySources, monthlyManual: monthlyManual,
     monthlyCreateMaterial: monthlyCreateMaterial, monthlyCreateAsset: monthlyCreateAsset,
     monthlyCreateEvent: monthlyCreateEvent, monthlySaveCalendar: monthlySaveCalendar,
-    monthlyReview: monthlyReview,
+    monthlyReview: monthlyReview, monthlyMigrate: monthlyMigrate,
     addFaultType: addFaultType, removeFaultType: removeFaultType, renameFaultType: renameFaultType,
     addSymptom: addSymptom, updateSymptom: updateSymptom, removeSymptom: removeSymptom,
     buildFaultDictWorkbook: buildFaultDictWorkbook, previewFaultImport: previewFaultImport, commitFaultImport: commitFaultImport,
