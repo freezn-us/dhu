@@ -121,6 +121,11 @@ def _docx_header(data):
         return ''.join(z.read(n).decode('utf-8') for n in names)
 
 
+def _pdf_meta(data):
+    import pymupdf
+    return pymupdf.open(stream=data, filetype='pdf').metadata or {}
+
+
 def post_files(path, files, token, extra=None):
     boundary = '----dhu' + uuid.uuid4().hex
     chunks = []
@@ -173,6 +178,19 @@ def stop_server(proc):
 
 
 # ---------- 第一部分：旧库快照兼容性（只读复制，不触碰原文件） ----------
+
+def publication_style_test():
+    print('\n== 发布视图口径 ==')
+    import monthly_doc as DOC
+    partial = DOC._pub_period('2026-12', {'cutoff_at': '2026-12-11T21:30:40'})
+    full = DOC._pub_period('2026-11', {'cutoff_at': '2026-12-12T15:19:00'})
+    check('月中生成标题带截止日期',
+          partial['partial'] and partial['suffix'] == '（截至12月11日）'
+          and partial['date_range'] == '2026年12月1日—12月11日', partial)
+    check('完整月份标题保持标准月报',
+          not full['partial'] and full['suffix'] == ''
+          and full['date_range'] == '2026年11月1日—11月30日', full)
+
 
 def legacy_compat_test():
     print('\n== 旧库快照兼容性 ==')
@@ -377,6 +395,10 @@ def api_flow_test():
         ch7 = [c for c in doc['chapters'] if c['key'] == 'ch7'][0]
         check('第七章改为统计说明', ch7['title'].endswith('统计说明')
               and any(t['title'] == '数据质量汇总' for t in ch7['tables']), ch7['title'])
+        pub_blob = json.dumps(doc.get('publication') or {}, ensure_ascii=False)
+        check('正文采用模板标题且关键设备显示具体名称',
+              '运维工作月报' in pub_blob and '功放1台' in pub_blob
+              and '音频设备 1（1 台）' not in pub_blob, pub_blob[:200])
         check('正文给出构成与占比统计',
               any('占比' in ' '.join(t['columns']) for ch in doc['chapters'] for t in ch['tables']),
               all_titles)
@@ -494,12 +516,16 @@ def api_flow_test():
                                    tokens['exporter'])
         check('PDF 导出可用', code == 200 and pdf_pub[:5] == b'%PDF-', (code, len(pdf_pub)))
         ptext, big = _pdf_text(pdf_pub)
+        pmeta = _pdf_meta(pdf_pub)
         miss_titles = [t for t in ch_titles if t not in ptext]
-        check('PDF 含七章、版本信息、页码与已发布状态',
-              not miss_titles and run2 in ptext and '第 1 页 / 共' in ptext
-              and '状态：已发布' in ptext,
-              {'缺章节': miss_titles, '版本': run2 in ptext,
-               '页码': '第 1 页 / 共' in ptext, '状态': '状态：已发布' in ptext})
+        check('PDF 含七章、模板标题与页码，页脚不展示内部版本',
+              not miss_titles and '运维工作月报' in ptext and '第 1 页 / 共' in ptext
+              and run2 not in ptext and '状态：已发布' not in ptext,
+              {'缺章节': miss_titles, '标题': '运维工作月报' in ptext,
+               '页码': '第 1 页 / 共' in ptext, '正文含版本': run2 in ptext})
+        check('PDF 元数据保留运行版本与发布状态',
+              run2 in (pmeta.get('subject') or '') and '已发布' in (pmeta.get('subject') or ''),
+              pmeta.get('subject'))
         check('已发布 PDF 不带草稿水印', big == [], big)
         check('PDF 不含授权/模型/内部提示',
               not any(k in ptext for k in leak_keys), '')
@@ -508,8 +534,28 @@ def api_flow_test():
                                   tokens['exporter'])
         check('Word 导出可用', code == 200 and dx_pub[:2] == b'PK', (code, len(dx_pub)))
         dtext = _docx_text(dx_pub)
-        check('Word 含七章与版本信息',
-              all(t in dtext for t in ch_titles) and run2 in dtext, dtext[:200])
+        import io as _io
+        from docx import Document as _Docx
+        dx = _Docx(_io.BytesIO(dx_pub))
+        check('Word 含七章、模板标题，正文不展示内部版本',
+              all(t in dtext for t in ch_titles) and '运维工作月报' in dtext
+              and run2 not in dtext, dtext[:200])
+        check('Word 元数据保留运行版本与发布状态',
+              run2 in (dx.core_properties.subject or '')
+              and '已发布' in (dx.core_properties.subject or ''),
+              dx.core_properties.subject)
+        title_runs = [r for r in dx.paragraphs[0].runs if r.text.strip()]
+        check('Word 标题使用模板深蓝色',
+              bool(title_runs) and all(str(r.font.color.rgb) == '1F497D'
+                                       for r in title_runs if r.font.color and r.font.color.rgb),
+              [str(r.font.color.rgb) if r.font.color and r.font.color.rgb else None
+               for r in title_runs])
+        first_table = dx.tables[0]
+        from docx.oxml.ns import qn
+        shd = first_table.rows[2].cells[0]._tc.tcPr.find(qn('w:shd'))
+        check('Word 表格恢复模板隔行浅蓝底纹',
+              shd is not None and shd.get(qn('w:fill')) == 'EEF3F8',
+              shd.get(qn('w:fill')) if shd is not None else None)
         check('Word 不含授权/模型/内部提示',
               not any(k in dtext for k in leak_keys), '')
         check('已发布 Word 不带草稿水印',
@@ -552,6 +598,7 @@ def api_flow_test():
 
 
 def main():
+    publication_style_test()
     legacy_compat_test()
     api_flow_test()
     print('\n结果：%d/%d 通过' % (sum(results), len(results)))

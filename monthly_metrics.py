@@ -682,9 +682,10 @@ def metrics_mat(f):
         b['qty'] += qty
         b['rooms'].add(str(a.get('room') or a.get('building') or ''))
         cat = str(a.get('asset_category') or '') or '未分类'
-        cb = by_cat.setdefault(cat, {'events': 0, 'byUnit': {}})
+        cb = by_cat.setdefault(cat, {'events': 0, 'byUnit': {}, 'names': set()})
         cb['events'] += 1
         cb['byUnit'][unit] = cb['byUnit'].get(unit, 0) + qty
+        cb['names'].add(str(a.get('asset_name') or cat))
         if (_pj(a.get('evidence_json'), {}) or {}).get('overlapInstallItem'):
             overlap += 1
     for unit, b in sorted(by_unit_a.items()):
@@ -709,7 +710,8 @@ def metrics_mat(f):
                        ('待确认候选 %d 件' % len(a_pending)) if a_pending else None])))
     for cat, b in sorted(by_cat.items()):
         rows.append(_row('MAT-005', {'asset_category': cat}, {'events': b['events']},
-                         {'events': b['events'], 'quantity_by_unit': b['byUnit']}, '台/套',
+                         {'events': b['events'], 'quantity_by_unit': b['byUnit'],
+                          'asset_names': sorted(b['names'])}, '台/套',
                          'complete', 'ready', {'confirmed_only': True},
                          [{'table': 'asset_replacements', 'filter': 'status=confirmed'}]))
     # 耗材与关键设备互斥：候选转入设备后不再作为耗材

@@ -298,8 +298,8 @@ def render_pdf(doc):
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
     from reportlab.pdfgen import canvas as pdfcanvas
-    from reportlab.platypus import (BaseDocTemplate, Frame, PageTemplate, Paragraph, Table,
-                                    TableStyle)
+    from reportlab.platypus import (BaseDocTemplate, Frame, KeepTogether, PageBreak, PageTemplate,
+                                    Paragraph, Table, TableStyle)
 
     font = 'STSong-Light'
     if font not in pdfmetrics.getRegisteredFontNames():
@@ -315,7 +315,6 @@ def render_pdf(doc):
     lm = rm = 3.175 * cm
     tm = bm = 2.54 * cm
     width = pw - lm - rm
-    foot_left = '状态：%s　生成时间：%s' % (status_label, run.get('generated_at') or '')
 
     class _Canvas(pdfcanvas.Canvas):
         def __init__(self, *args, **kwargs):
@@ -338,10 +337,8 @@ def render_pdf(doc):
             self.saveState()
             self.setFont(font, 8)
             self.setFillColor(colors.HexColor('#64748b'))
-            self.drawString(lm, bm - 0.9 * cm, foot_left)
-            self.drawRightString(pw - rm, bm - 0.9 * cm,
-                                 '运行版本 %s（第 %s 版）　第 %d 页 / 共 %d 页'
-                                 % (run['id'], run['run_no'], page, total))
+            self.drawCentredString(pw / 2.0, bm - 0.9 * cm,
+                                   '第 %d 页 / 共 %d 页' % (page, total))
             self.restoreState()
 
     def _watermark(canv, _doc):
@@ -359,7 +356,8 @@ def render_pdf(doc):
     tpl = BaseDocTemplate(buf, pagesize=letter, leftMargin=lm, rightMargin=rm,
                           topMargin=tm, bottomMargin=bm,
                           title='%s 月报' % doc['month'], author=APP_NAME,
-                          subject='%s 月报 %s' % (doc['month'], run['id']))
+                          subject='%s 月报 %s（%s，第 %s 版）' % (
+                              doc['month'], run['id'], status_label, run['run_no']))
     tpl.addPageTemplates([PageTemplate(
         id='body', onPage=_watermark,
         frames=[Frame(lm, bm, width, ph - tm - bm, id='body', showBoundary=0)])])
@@ -367,35 +365,45 @@ def render_pdf(doc):
     def st(name, size, leading, **kw):
         return ParagraphStyle(name, fontName=font, fontSize=size, leading=leading, **kw)
 
-    s_title = st('title', 22, 30, alignment=1)
+    s_title = st('title', 22, 30, alignment=1, textColor=colors.HexColor('#1F497D'))
     s_period = st('period', 14, 22, alignment=1, spaceBefore=4, spaceAfter=10)
-    s_h2 = st('h2', 15, 22, spaceBefore=10, spaceAfter=4)
-    s_sub = st('sub', 12.5, 19, spaceBefore=8, spaceAfter=3)
+    s_h2 = st('h2', 15, 22, spaceBefore=10, spaceAfter=4,
+              textColor=colors.HexColor('#1F497D'), keepWithNext=1)
+    s_sub = st('sub', 12.5, 19, spaceBefore=8, spaceAfter=3,
+               textColor=colors.HexColor('#2E5C8A'), keepWithNext=1)
     s_body = st('body', 10.5, 17, spaceAfter=3)
+    s_body_keep = st('bodyk', 10.5, 17, spaceAfter=3, keepWithNext=1)
     s_note = st('note', 9.5, 14, spaceAfter=4)
     s_bullet = st('bullet', 10.5, 17, leftIndent=14, bulletIndent=2, spaceAfter=2)
-    s_label = st('label', 10.5, 17, spaceBefore=6, spaceAfter=2)
+    s_label = st('label', 10.5, 17, spaceBefore=6, spaceAfter=2, keepWithNext=1)
     s_cell = st('cell', 9.5, 13)
     s_cellc = st('cellc', 9.5, 13, alignment=1)
     s_head = st('head', 10, 14, alignment=1, textColor=colors.white)
 
     story = []
-    for line in pub.get('title') or []:
-        story.append(Paragraph(_esc(line), s_title))
+    title_lines = pub.get('title') or []
+    story.append(Paragraph('<br/>'.join(_esc(line) for line in title_lines), s_title))
     story.append(Paragraph(_esc(pub.get('period') or ''), s_period))
     if doc['quality']['blockers']:
         story.append(Paragraph('发布阻塞项：%s' % '；'.join(
             '%s %s' % (b.get('issue_type'), b.get('detail'))
             for b in doc['quality']['blockers']), s_note))
 
-    for ch in pub['chapters']:
+    for ch_idx, ch in enumerate(pub['chapters']):
+        if ch_idx == 1:
+            story.append(PageBreak())
         story.append(Paragraph(_esc(ch['title']), s_h2))
-        for b in ch['blocks']:
+        for bi, b in enumerate(ch['blocks']):
             kind = b.get('type')
+            next_kind = (ch['blocks'][bi + 1].get('type')
+                         if bi + 1 < len(ch['blocks']) else None)
             if kind == 'p':
                 story.append(Paragraph(_esc(b['text']),
-                                       s_note if b.get('kind') == 'note' else s_body))
+                                       s_note if b.get('kind') == 'note' else
+                                       (s_body_keep if next_kind == 'table' else s_body)))
             elif kind == 'subhead':
+                if b.get('text', '').startswith('3.3'):
+                    story.append(PageBreak())
                 story.append(Paragraph(_esc(b['text']), s_sub))
             elif kind == 'label':
                 story.append(Paragraph('<b>%s</b>' % _esc(b['text']), s_label))
@@ -414,15 +422,17 @@ def render_pdf(doc):
                 tbl = Table(data, colWidths=[w * cm for w in (b.get('widths') or [])],
                             repeatRows=1, hAlign='CENTER')
                 tbl.setStyle(TableStyle([
-                    ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+                    ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#A6A6A6')),
                     ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#1F497D')),
+                    ('ROWBACKGROUNDS', (0, 1), (-1, -1),
+                     [colors.white, colors.HexColor('#EEF3F8')]),
                     ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
                     ('LEFTPADDING', (0, 0), (-1, -1), 3),
                     ('RIGHTPADDING', (0, 0), (-1, -1), 3),
-                    ('TOPPADDING', (0, 0), (-1, -1), 2),
-                    ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
+                    ('TOPPADDING', (0, 0), (-1, -1), 1),
+                    ('BOTTOMPADDING', (0, 0), (-1, -1), 1),
                 ]))
-                story.append(tbl)
+                story.append(KeepTogether([tbl]))
                 if b.get('note'):
                     story.append(Paragraph(_esc(b['note']), s_note))
 
@@ -430,7 +440,7 @@ def render_pdf(doc):
     return buf.getvalue()
 
 
-def _docx_field(paragraph, instr, size=8):
+def _docx_field(paragraph, instr, size=8, placeholder='1'):
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Pt
@@ -443,9 +453,13 @@ def _docx_field(paragraph, instr, size=8):
     text = OxmlElement('w:instrText')
     text.set(qn('xml:space'), 'preserve')
     text.text = instr
+    separate = OxmlElement('w:fldChar')
+    separate.set(qn('w:fldCharType'), 'separate')
+    value = OxmlElement('w:t')
+    value.text = placeholder
     end = OxmlElement('w:fldChar')
     end.set(qn('w:fldCharType'), 'end')
-    for el in (begin, text, end):
+    for el in (begin, text, separate, value, end):
         run._r.append(el)
 
 
@@ -489,8 +503,9 @@ def _docx_watermark(paragraph, text):
 def render_docx(doc):
     """按《东华大学运维工作月报》版式输出可再编辑 Word：无封面，仅保留页脚。"""
     from docx import Document
-    from docx.enum.table import WD_TABLE_ALIGNMENT
-    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+    from docx.enum.table import (WD_ALIGN_VERTICAL, WD_ROW_HEIGHT_RULE,
+                                 WD_TABLE_ALIGNMENT)
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Cm, Pt, RGBColor
@@ -515,7 +530,8 @@ def render_docx(doc):
     sec.bottom_margin = Cm(2.54)
     sec.left_margin = Cm(3.175)
     sec.right_margin = Cm(3.175)
-    body_width = Cm(15.24)
+    sec.header_distance = Cm(1.27)
+    sec.footer_distance = Cm(1.27)
 
     def add(p, text, size=10.5, bold=False, color=None):
         r = p.add_run(text)
@@ -527,7 +543,8 @@ def render_docx(doc):
         r._element.rPr.rFonts.set(qn('w:eastAsia'), '微软雅黑')
         return r
 
-    def para(text='', size=10.5, bold=False, color=None, align=None, before=None, after=None):
+    def para(text='', size=10.5, bold=False, color=None, align=None,
+             before=None, after=None, keep_next=False):
         p = d.add_paragraph()
         if text:
             add(p, text, size, bold, color)
@@ -537,6 +554,7 @@ def render_docx(doc):
             p.paragraph_format.space_before = Pt(before)
         if after is not None:
             p.paragraph_format.space_after = Pt(after)
+        p.paragraph_format.keep_with_next = bool(keep_next)
         return p
 
     hdr = sec.header.paragraphs[0]
@@ -544,24 +562,57 @@ def render_docx(doc):
         _docx_watermark(hdr, mark)
 
     ftr = sec.footer.paragraphs[0]
-    ftr.paragraph_format.tab_stops.add_tab_stop(body_width, WD_TAB_ALIGNMENT.RIGHT)
-    add(ftr, '状态：%s　生成时间：%s' % (status_label, run.get('generated_at') or ''),
-        8, color='64748b')
-    ftr.add_run('\t')
-    add(ftr, '运行版本 %s（第 %s 版）　第 ' % (run['id'], run['run_no']), 8, color='64748b')
-    _docx_field(ftr, 'PAGE')
+    ftr.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    ftr.paragraph_format.space_before = Pt(0)
+    ftr.paragraph_format.space_after = Pt(0)
+    add(ftr, '第 ', 8, color='64748b')
+    _docx_field(ftr, 'PAGE', 8)
     add(ftr, ' 页 / 共 ', 8, color='64748b')
-    _docx_field(ftr, 'NUMPAGES')
+    _docx_field(ftr, 'NUMPAGES', 8)
     add(ftr, ' 页', 8, color='64748b')
 
-    for line in pub.get('title') or []:
-        para(line, 22, True, align=WD_ALIGN_PARAGRAPH.CENTER, after=0)
+    title = para('', 22, True, align=WD_ALIGN_PARAGRAPH.CENTER, after=0)
+    title_lines = pub.get('title') or []
+    for i, line in enumerate(title_lines):
+        r = add(title, line, 22, True, '1F497D')
+        if i < len(title_lines) - 1:
+            r.add_break()
     para(pub.get('period') or '', 14, True, align=WD_ALIGN_PARAGRAPH.CENTER,
-         before=6, after=10)
+         before=6, after=8)
 
     if doc['quality']['blockers']:
         para('发布阻塞项：%s' % '；'.join('%s %s' % (b.get('issue_type'), b.get('detail'))
                                     for b in doc['quality']['blockers']), 9.5, after=6)
+
+    def set_cell_margins(t):
+        tbl_pr = t._tbl.tblPr
+        mar = tbl_pr.find(qn('w:tblCellMar'))
+        if mar is None:
+            mar = OxmlElement('w:tblCellMar')
+            tbl_pr.append(mar)
+        for side, width in (('top', 0), ('left', 108), ('bottom', 0), ('right', 108)):
+            el = mar.find(qn('w:' + side))
+            if el is None:
+                el = OxmlElement('w:' + side)
+                mar.append(el)
+            el.set(qn('w:w'), str(width))
+            el.set(qn('w:type'), 'dxa')
+
+    def set_borders(t):
+        tbl_pr = t._tbl.tblPr
+        borders = tbl_pr.find(qn('w:tblBorders'))
+        if borders is None:
+            borders = OxmlElement('w:tblBorders')
+            tbl_pr.append(borders)
+        for side in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'):
+            el = borders.find(qn('w:' + side))
+            if el is None:
+                el = OxmlElement('w:' + side)
+                borders.append(el)
+            el.set(qn('w:val'), 'single')
+            el.set(qn('w:sz'), '4')
+            el.set(qn('w:space'), '0')
+            el.set(qn('w:color'), 'auto')
 
     def add_table(block):
         columns, rows = block['columns'], block['rows']
@@ -574,6 +625,8 @@ def render_docx(doc):
         layout = OxmlElement('w:tblLayout')
         layout.set(qn('w:type'), 'fixed')
         t._tbl.tblPr.append(layout)
+        set_cell_margins(t)
+        set_borders(t)
         header = t.rows[0]
         tr_pr = header._tr.get_or_add_trPr()
         repeat = OxmlElement('w:tblHeader')
@@ -584,30 +637,58 @@ def render_docx(doc):
             _docx_shade(cell, '1F497D')
             p = cell.paragraphs[0]
             p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_before = Pt(0)
+            p.paragraph_format.space_after = Pt(0)
+            p.paragraph_format.line_spacing = 1.0
+            p.paragraph_format.keep_with_next = True
             add(p, str(col), 10, True, 'FFFFFF')
         for row in rows:
             cells = t.add_row().cells
             for i in range(n):
                 p = cells[i].paragraphs[0]
-                if block.get('align') == 'center':
+                if block.get('align') == 'center' or i > 0:
                     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                add(p, str(row[i] if i < len(row) else ''), 9.5)
+                p.paragraph_format.space_before = Pt(0)
+                p.paragraph_format.space_after = Pt(0)
+                p.paragraph_format.line_spacing = 1.0
+                p.paragraph_format.keep_with_next = True
+                add(p, str(row[i] if i < len(row) else ''),
+                    8.7 if len(rows) > 20 else 9.5)
         for row in t.rows:
+            tr_pr = row._tr.get_or_add_trPr()
+            if tr_pr.find(qn('w:cantSplit')) is None:
+                tr_pr.append(OxmlElement('w:cantSplit'))
+            if len(rows) > 20:
+                row.height = Cm(0.55 if row is header else 0.40)
+                row.height_rule = WD_ROW_HEIGHT_RULE.EXACTLY
             for i, cell in enumerate(row.cells):
+                cell.vertical_alignment = WD_ALIGN_VERTICAL.CENTER
                 cell.width = Cm(widths[i] if i < len(widths) else 15.24 / n)
+        for ri, row in enumerate(t.rows):
+            for cell in row.cells:
+                for p in cell.paragraphs:
+                    p.paragraph_format.keep_with_next = ri < len(t.rows) - 1
+        for ri, row in enumerate(t.rows[1:], 1):
+            if ri % 2 == 0:
+                for cell in row.cells:
+                    _docx_shade(cell, 'EEF3F8')
         for i, col in enumerate(t.columns):
             col.width = Cm(widths[i] if i < len(widths) else 15.24 / n)
 
-    for ch in pub['chapters']:
-        para(ch['title'], 15, True, before=10, after=4)
+    for ch_idx, ch in enumerate(pub['chapters']):
+        p = para(ch['title'], 15, True, color='1F497D', before=10, after=4, keep_next=True)
+        if ch_idx == 1:
+            p.paragraph_format.page_break_before = True
         for b in ch['blocks']:
             kind = b.get('type')
             if kind == 'p':
                 para(b['text'], 9.5 if b.get('kind') == 'note' else 10.5, after=3)
             elif kind == 'subhead':
-                para(b['text'], 12.5, True, before=8, after=3)
+                p = para(b['text'], 12.5, True, color='2E5C8A', before=8, after=3, keep_next=True)
+                if b.get('text', '').startswith('3.3'):
+                    p.paragraph_format.page_break_before = True
             elif kind == 'label':
-                para(b['text'], 10.5, True, before=4, after=2)
+                para(b['text'], 10.5, True, before=4, after=2, keep_next=True)
             elif kind == 'bullets':
                 for it in b['items']:
                     p = d.add_paragraph(style='List Bullet')
@@ -619,8 +700,15 @@ def render_docx(doc):
                 if b.get('note'):
                     para(b['note'], 9.5, after=6)
 
+    settings = d.settings.element
+    if settings.find(qn('w:updateFields')) is None:
+        update = OxmlElement('w:updateFields')
+        update.set(qn('w:val'), 'true')
+        settings.append(update)
+
     d.core_properties.title = '东华大学松江校区多媒体教室及机房运维工作月报'
-    d.core_properties.subject = '%s 月报 %s' % (doc['month'], run['id'])
+    d.core_properties.subject = '%s 月报 %s（%s，第 %s 版）' % (
+        doc['month'], run['id'], status_label, run['run_no'])
     d.core_properties.author = APP_NAME
     out = io.BytesIO()
     d.save(out)

@@ -358,15 +358,31 @@ def main():
         import pymupdf
         pdf_doc = pymupdf.open(stream=pdf_bytes, filetype='pdf')
         pdf_text = '\n'.join(p.get_text() for p in pdf_doc)
-        check('V25d PDF 含七章、页码与已发布状态',
-              all(t in pdf_text for t in titles) and '第 1 页 / 共' in pdf_text
-              and '状态：已发布' in pdf_text, pdf_text[:160])
+        pdf_meta = pdf_doc.metadata or {}
+        check('V25d PDF 含七章、模板标题与页码，页脚不展示内部版本',
+              all(t in pdf_text for t in titles) and '运维工作月报' in pdf_text
+              and '第 1 页 / 共' in pdf_text and run_id not in pdf_text
+              and '状态：已发布' not in pdf_text, pdf_text[:160])
+        check('V25d2 PDF 元数据保留运行版本与发布状态',
+              run_id in (pdf_meta.get('subject') or '')
+              and '已发布' in (pdf_meta.get('subject') or ''), pdf_meta.get('subject'))
         from docx import Document as _Docx
         dx = _Docx(io.BytesIO(docx_bytes))
         docx_text = '\n'.join([p.text for p in dx.paragraphs] +
                               [c.text for t in dx.tables for r in t.rows for c in r.cells])
-        check('V25e Word 含七章与运行版本',
-              all(t in docx_text for t in titles) and run_id in docx_text, docx_text[:160])
+        check('V25e Word 含七章与模板标题，正文不展示内部版本',
+              all(t in docx_text for t in titles) and '运维工作月报' in docx_text
+              and run_id not in docx_text, docx_text[:160])
+        check('V25e2 Word 元数据保留运行版本与发布状态',
+              run_id in (dx.core_properties.subject or '')
+              and '已发布' in (dx.core_properties.subject or ''),
+              dx.core_properties.subject)
+        title_runs = [r for r in dx.paragraphs[0].runs if r.text.strip()]
+        check('V25e3 Word 标题使用模板深蓝色',
+              bool(title_runs) and all(str(r.font.color.rgb) == '1F497D'
+                                       for r in title_runs if r.font.color and r.font.color.rgb),
+              [str(r.font.color.rgb) if r.font.color and r.font.color.rgb else None
+               for r in title_runs])
         md = open(downloads['md'], encoding='utf-8').read()
         html = open(downloads['html'], encoding='utf-8').read()
         csvt = open(downloads['csv'], encoding='utf-8').read()
